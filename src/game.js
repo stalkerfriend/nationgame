@@ -80,7 +80,7 @@ export class Game extends DurableObject {
   ctxFor(fid) { return { territories: this.M.territories, fid }; }
   publicTerritory(t) { const { gm, ...o } = t; return o; }
   publicFaction(f) { const { gmNotes, ...o } = f; return o; }
-  label(n) { return G.turnLabel(this.M.scenario, n); }
+  label(n) { return G.turnLabel(this.M.scenario, n, this.M.calendar); }
 
   async statusList() {
     const M = this.M, out = [];
@@ -93,7 +93,10 @@ export class Game extends DurableObject {
 
   async view(me) {
     const M = this.M, gm = me.role === 'gm';
-    const game = { code: M.code, name: M.name, phase: M.phase, turn: M.turn, label: M.turn ? this.label(M.turn) : 'Setup', deadlines: M.deadlines };
+    const labels = {};
+    for (let n = 1; n <= M.turn + 1; n++) labels[n] = this.label(n);
+    const game = { code: M.code, name: M.name, phase: M.phase, turn: M.turn, label: M.turn ? this.label(M.turn) : 'Setup', deadlines: M.deadlines,
+      labels, date: M.turn ? G.dateOf(M.scenario, M.turn, M.calendar) : G.startDate(M.scenario), advance: M.lastAdvance || G.defaultAdvance(M.scenario) };
     const newsTurns = [];
     for (let n = 1; n <= Math.max(M.turn, 1); n++) if (gm || n <= M.turn) newsTurns.push({ n, label: this.label(n) });
     const base = {
@@ -163,7 +166,8 @@ export class Game extends DurableObject {
       case 'archive.get': {
         const fid = mine(a.fid || me.faction), n = Number(a.turn);
         if (!n || n >= M.turn + (gm ? 1 : 0)) fail('That turn isn’t in the archive yet.');
-        return { sheet: await this.sheet(n, fid), report: (await this.sheet(n + 1, fid))?.gmSide || '', label: this.label(n) };
+        return { sheet: await this.sheet(n, fid), report: (await this.sheet(n + 1, fid))?.gmSide || '', label: this.label(n),
+          news: (await this.get('news:' + n))?.text || '', snap: (await this.get('snap:' + n)) || null };
       }
 
       // ----- news, messages, images, faction profile -----
@@ -303,6 +307,7 @@ export class Game extends DurableObject {
         if (M.phase !== 'setup') fail('The game has already started.');
         if (!this.players().length) fail('Add at least one player faction first.');
         M.turn = 1; M.phase = 'open';
+        const d1 = G.startDate(M.scenario); M.calendar = d1 ? { 1: d1 } : {};
         for (const f of this.players()) {
           const st = (await this.get('state:' + f.id)) || G.emptyState(M.scenario);
           await this.put(this.sheetKey(1, f.id), { start: st, draft: G.emptyDraft(), v: {}, status: 'draft', gmSide: (await this.get('brief:' + f.id))?.text || '' });
@@ -324,6 +329,8 @@ export class Game extends DurableObject {
       case 'turn.process': {
         gmOnly();
         if (M.phase !== 'open') fail('No open turn to process.');
+        // keep this turn's prices, rules and map, so the archive and PDFs show the numbers as they were
+        await this.put('snap:' + M.turn, { scenario: M.scenario, territories: M.territories.map(t => this.publicTerritory(t)) });
         const results = [];
         for (const f of this.players()) {
           const s = await this.sheet(M.turn, f.id);
@@ -385,8 +392,23 @@ export class Game extends DurableObject {
         if (M.marketHistory.length > 200) M.marketHistory = M.marketHistory.slice(-200);
         if (M.terrNext) M.territories = M.terrNext;
         M.terrNext = null; M.proc = null;
+        // the clock moves on by however much time the GM says this turn covered
+        const now = G.dateOf(M.scenario, n, M.calendar);
+        if (now) {
+          const adv = { n: Math.min(1000, Math.max(0, Math.round(Number(a.advance?.n) || 0))), unit: G.UNITS.includes(a.advance?.unit) ? a.advance.unit : 'months' };
+          if (!a.advance) Object.assign(adv, M.lastAdvance || G.defaultAdvance(M.scenario));
+          M.calendar ||= {}; M.calendar[n] = now; M.calendar[n + 1] = G.advanceDate(now, adv); M.lastAdvance = adv;
+        }
         M.turn = n + 1; M.phase = 'open'; M.deadlines = { trade: '', submit: '' };
         await this.saveMeta(); return { ok: true, turn: M.turn };
+      }
+      case 'calendar.set': {   // correct the date of the current turn
+        gmOnly();
+        if (!M.turn) fail('Set the starting date under Rules and scenario.');
+        const d = a.date || {}, y = Math.round(Number(d.y)), m = Math.round(Number(d.m)), w = Math.round(Number(d.w) || 0);
+        if (!Number.isFinite(y) || m < 1 || m > 12 || w < 0 || w > 4) fail('That isn’t a valid date.');
+        M.calendar ||= {}; M.calendar[M.turn] = { y, m, w };
+        await this.saveMeta(); return { ok: true };
       }
       case 'sheet.unlock': {
         gmOnly();

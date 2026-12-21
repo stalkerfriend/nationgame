@@ -180,3 +180,20 @@ test('warlord rules: disruptions, city ×2, bandwidth per territory, food, upkee
   assert.equal(r2.end.assets.find(a => a.type === 'outpost').turnsLeft, 1);
   assert.equal(r2.end.units[0].training, 0); assert.equal(r2.end.units[0].notes, 'Trained');
 });
+
+test('calendar: the GM advances by weeks, months or years', () => {
+  const scen = G.defaultScenario();
+  scen.start = '1971-01'; scen.startWeek = 1;
+  assert.equal(G.turnLabel(scen, 1), 'Week 1, January 1971');
+  const d1 = G.startDate(scen);
+  assert.deepEqual(G.advanceDate(d1, { n: 1, unit: 'weeks' }), { y: 1971, m: 1, w: 2 });
+  assert.deepEqual(G.advanceDate({ y: 1971, m: 12, w: 3 }, { n: 3, unit: 'weeks' }), { y: 1972, m: 1, w: 2 });   // four weeks to a month
+  assert.deepEqual(G.advanceDate({ y: 1971, m: 11, w: 2 }, { n: 3, unit: 'months' }), { y: 1972, m: 2, w: 2 });
+  assert.deepEqual(G.advanceDate({ y: 1971, m: 5, w: 0 }, { n: 2, unit: 'years' }), { y: 1973, m: 5, w: 0 });
+  assert.equal(G.fmtDate({ y: 1973, m: 10, w: 0 }), 'October 1973');
+  // recorded dates win; turns without one follow on from the last recorded date
+  const cal = { 1: d1, 2: { y: 1971, m: 1, w: 3 } };
+  assert.equal(G.turnLabel(scen, 2, cal), 'Week 3, January 1971');
+  assert.equal(G.turnLabel(scen, 3, cal), 'Week 3, February 1971');   // default step is one month
+  scen.start = ''; assert.equal(G.turnLabel(scen, 4), 'Turn 4');
+});

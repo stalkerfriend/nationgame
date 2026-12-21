@@ -14,14 +14,37 @@ export const money = (v, cur = '$') => (num(v) < 0 ? '−' : '') + cur + Math.ab
 export const signed = (v, cur = '') => (num(v) > 0 ? '+' : num(v) < 0 ? '−' : '±') + cur + Math.abs(Math.round(num(v))).toLocaleString('en-US');
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-// The in-game date of turn n, when the scenario has a start month ("1973-09") and one-month turns.
-export function turnLabel(scen, n) {
-  const m = /^(\d{1,5})-(\d{1,2})$/.exec(String(scen?.start || '').trim());
-  if (!m) return `Turn ${n}`;
-  const step = Math.max(1, num(scen.monthsPerTurn) || 1);
-  const t = (num(m[2]) - 1) + (n - 1) * step;
-  return `${MONTHS[((t % 12) + 12) % 12]} ${num(m[1]) + Math.floor(t / 12)}`;
+// ---------- the in-game calendar ----------
+// A date is { y, m, w }: year, month 1–12, week 1–4 (0 = weeks not tracked). Four weeks make a month.
+export const UNITS = ['weeks', 'months', 'years'];
+export function advanceDate(d, adv) {
+  const n = Math.max(0, Math.round(num(adv?.n))), unit = adv?.unit || 'months';
+  let { y, m, w } = d;
+  if (unit === 'weeks') { w = (w || 1) + n; while (w > 4) { w -= 4; m++; } }
+  else if (unit === 'years') y += n;
+  else m += n;
+  while (m > 12) { m -= 12; y++; }
+  return { y, m, w };
 }
+export function fmtDate(d) {
+  if (!d) return '';
+  const mo = MONTHS[((num(d.m) - 1) % 12 + 12) % 12];
+  return num(d.w) ? `Week ${d.w}, ${mo} ${d.y}` : `${mo} ${d.y}`;
+}
+export const defaultAdvance = scen => scen?.advance?.unit ? scen.advance : { n: Math.max(1, num(scen?.monthsPerTurn) || 1), unit: 'months' };
+// Where the calendar starts, from the scenario ("1973-09" plus an optional starting week).
+export function startDate(scen) {
+  const m = /^(\d{1,5})-(\d{1,2})$/.exec(String(scen?.start || '').trim());
+  return m ? { y: num(m[1]), m: num(m[2]), w: Math.min(4, Math.max(0, num(scen.startWeek))) } : null;
+}
+// The date of turn n: what the GM recorded, or else the start plus the default step per turn.
+export function dateOf(scen, n, cal) {
+  if (cal?.[n]) return cal[n];
+  let d = cal?.[1] || startDate(scen); if (!d) return null;
+  for (let i = 1; i < n; i++) d = cal?.[i + 1] || advanceDate(d, defaultAdvance(scen));
+  return d;
+}
+export const turnLabel = (scen, n, cal) => fmtDate(dateOf(scen, n, cal)) || `Turn ${n}`;
 
 // ---------- the scenario template (based on the October 1973 market sheet) ----------
 const it = (group, kind) => (name, price, avail = '', recipe = '', extra = {}) => ({
@@ -36,7 +59,7 @@ export function defaultScenario() {
   return {
     schema: SCHEMA,
     name: 'Modern (1973 template)',
-    start: '1973-09', monthsPerTurn: 1, currency: '$',
+    start: '1973-09', startWeek: 0, advance: { n: 1, unit: 'months' }, currency: '$',
     rules: {
       taxPerPop: 100, influencedShare: 0.5, cityTaxMult: 1, disruptionTax: 1,   // each disruption takes this much off a territory's tax base
       foodPerPop: 0, foodItem: 'produce',                  // 0 = no food upkeep; 1 = every point of population eats 1 food a turn
@@ -168,8 +191,9 @@ export const DRAFT_SECTIONS = Object.keys(emptyDraft());
 const byId = (list, id) => (list || []).find(x => x.id === id);
 export const itemOf = (scen, id) => byId(scen.items, id) || { id, name: String(id || '?').replace(/_/g, ' '), price: 0, custom: true };
 export const itemName = (scen, id) => itemOf(scen, id).name;
-export const typeOf = (scen, id) => byId(scen.assetTypes, id) || { id, name: id || 'Asset', cost: 0 };
-export const unitTypeOf = (scen, id) => byId(scen.unitTypes, id) || { id, name: id || 'Unit', branch: 'army', role: 'tactical' };
+export const typeOf = (scen, id) => byId(scen.assetTypes, id) || { id, name: humanize(id) || 'Asset', cost: 0 };
+const humanize = id => String(id || '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+export const unitTypeOf = (scen, id) => byId(scen.unitTypes, id) || { id, name: humanize(id) || 'Unit', branch: 'army', role: 'tactical' };
 export const branchOf = (scen, id) => byId(scen.branches, id) || { id, name: id || '?', index: id };
 export const indexName = (scen, id) => (byId(scen.indices, id) || { name: id }).name;
 

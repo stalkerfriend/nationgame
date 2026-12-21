@@ -33,6 +33,8 @@ const opt = (v, l, cur) => `<option value="${e(v)}"${String(v) === String(cur ??
 const flagImg = (f, cls = '') => f?.flag
   ? `<img class="flag ${cls}" src="${e(f.flag)}" alt="Flag of ${e(f.name)}">`
   : `<span class="flag ${cls}" style="--fc:${e(f?.color || '#999')}" aria-hidden="true"></span>`;
+const tlabel = n => S.D.game.labels?.[n] || G.turnLabel(scen(), n);
+const unitOpts = cur => G.UNITS.map(u => opt(u, u, cur)).join('');
 const when = ts => ts ? new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 function deadline(v) {
   if (!v) return '';
@@ -45,11 +47,11 @@ const dis = root => (ro(root) ? ' disabled' : '');
 
 function fIn(root, path, val, o = {}) {
   const t = o.n ? 'number' : o.type || 'text';
-  return `<input type="${t}" data-b="${root}:${path}"${o.n ? ` data-t="${o.n}" step="any"` : ''} value="${e(val ?? '')}"${o.ph ? ` placeholder="${e(o.ph)}"` : ''}${o.w ? ` style="width:${o.w}"` : ''}${o.list ? ` list="${o.list}"` : ''}${o.label ? ` aria-label="${e(o.label)}"` : ''}${dis(root)}>`;
+  return `<input type="${t}" data-b="${root}:${path}"${o.names ? ` data-names="${e(o.names)}"` : ''}${o.n ? ` data-t="${o.n}" step="any"` : ''} value="${e(val ?? '')}"${o.ph ? ` placeholder="${e(o.ph)}"` : ''}${o.w ? ` style="width:${o.w}"` : ''}${o.list ? ` list="${o.list}"` : ''}${o.label ? ` aria-label="${e(o.label)}"` : ''}${dis(root)}>`;
 }
 const fNum = (root, path, val, o = {}) => fIn(root, path, val, { ...o, n: o.blank ? 'n?' : 'n' });
 const fSel = (root, path, val, opts, o = {}) =>
-  `<select data-b="${root}:${path}"${o.r ? ' data-r' : ''}${o.label ? ` aria-label="${e(o.label)}"` : ''}${dis(root)}>${opts}</select>`;
+  `<select data-b="${root}:${path}"${o.kind ? ` data-kind="${o.kind}"` : ''}${o.r ? ' data-r' : ''}${o.label ? ` aria-label="${e(o.label)}"` : ''}${dis(root)}>${opts}</select>`;
 const fCb = (root, path, val, label) =>
   `<label class="cb"><input type="checkbox" data-b="${root}:${path}"${val ? ' checked' : ''}${dis(root)}> ${e(label)}</label>`;
 const fTa = (root, path, val, o = {}) =>
@@ -85,7 +87,7 @@ const terrList = () => `<datalist id="terrs">${S.D.territories.map(t => `<option
 function rows(root, path, list, cols, o = {}) {
   const R = ro(root), L = list || [];
   const head = cols.map(c => `<th class="${c.num ? 'num' : ''}">${e(c.h)}</th>`).join('') + (o.calc ? `<th class="num">${e(o.calc.h)}</th>` : '') + (R ? '' : '<th aria-label="Remove"></th>');
-  const body = L.map((r, i) => `<tr>${cols.map(c => `<td class="${c.cls || ''}">${c.f(r, `${path}.${i}`, i)}</td>`).join('')}${o.calc ? `<td class="calc" data-calc="${o.calc.k}:${e(r.id)}"></td>` : ''}${R ? '' : `<td><button class="x" data-a="del" data-b="${root}:${path}" data-i="${i}" aria-label="Remove this row" title="Remove">×</button></td>`}</tr>`).join('');
+  const body = L.map((r, i) => `<tr>${cols.map(c => `<td class="${c.cls || ''}${c.num ? ' num' : ''}">${c.f(r, `${path}.${i}`, i)}</td>`).join('')}${o.calc ? `<td class="calc" data-calc="${o.calc.k}:${e(r.id)}"></td>` : ''}${R ? '' : `<td><button class="x" data-a="del" data-b="${root}:${path}" data-i="${i}" aria-label="Remove this row" title="Remove">×</button></td>`}</tr>`).join('');
   const empty = !L.length ? `<tr><td colspan="${cols.length + 2}" class="muted small">${e(o.empty || 'Nothing here yet.')}</td></tr>` : '';
   return `<div class="tbl-wrap"><table class="t"><thead><tr>${head}</tr></thead><tbody>${body || empty}</tbody></table></div>`
     + (R || !o.add ? '' : `<button class="add" data-a="add" data-b="${root}:${path}" data-tpl="${o.tpl}">${e(o.add)}</button>`);
@@ -112,7 +114,7 @@ const ROOTS = {
   sc: { obj: () => S.scen, key: () => 'sc', saver: () => { const sc = S.scen; return async () => { await api('scenario.save', { scenario: sc }); S.D.scenario = G.clone(sc); }; } },
   tr: { obj: () => S.terr, key: () => 'tr', saver: () => { const list = S.terr, next = S.D.game.phase === 'processing'; return async () => { await api('territories.save', { list }); if (next) S.D.terrNext = G.clone(list); else S.D.territories = G.clone(list); }; } },
   st: { obj: () => S.st, key: () => 'st:' + S.stFid, saver: () => { const fid = S.stFid, state = S.st; return () => api('state.save', { fid, state }); } },
-  pf: { obj: () => S.pf, key: () => 'pf:' + S.pf.id, saver: () => { const p = S.pf; return async () => { await api('faction.profile', { fid: p.id, profile: p }); Object.assign(fac(p.id), p); }; } },
+  pf: { after: () => Object.assign(fac(S.pf.id) || {}, S.pf), obj: () => S.pf, key: () => 'pf:' + S.pf.id, saver: () => { const p = S.pf; return async () => { await api('faction.profile', { fid: p.id, profile: p }); Object.assign(fac(p.id), p); }; } },
   tx: { obj: () => S.tx, key: p => 'tx:' + top(p) + ':' + (S.sel.proc || '') + (S.sel.fac || '') + (S.sel.newsTurn || ''), saver: p => TX[top(p)]() },
   dl: { obj: () => S.dl, key: () => 'dl', saver: () => { const dl = S.dl; return async () => { await api('game.save', { deadlines: dl }); S.D.game.deadlines = G.clone(dl); }; } },
 };
@@ -167,8 +169,10 @@ function bind(el) {
   else if (t === 'n') v = el.value === '' ? 0 : Number(el.value);
   else if (t === 'n?') v = el.value === '' ? '' : Number(el.value);
   else if (t === 'lines') v = el.value.split('\n').map(s => s.trim()).filter(Boolean);
+  else if (el.tagName === 'SELECT' && el.dataset.b === 'sc:startWeek') v = Number(el.value);
   else v = el.value;
   setPath(R.obj(), path, v);
+  R.after?.();
   schedule(R.key(path), R.saver(path));
   if (root === 'd') recalc();
 }
@@ -176,7 +180,7 @@ function bind(el) {
 // ---------- the ledger ----------
 function compute() {
   const c = S.cur; if (!c?.sheet) return null;
-  return G.computeSheet(scen(), c.sheet.start, c.sheet.draft, { territories: S.D.territories, fid: c.fid });
+  return G.computeSheet(c.snap?.scenario || scen(), c.sheet.start, c.sheet.draft, { territories: c.snap?.territories || S.D.territories, fid: c.fid });
 }
 function recalc() {
   if (!S.cur?.sheet) return;
@@ -299,6 +303,7 @@ function sheetHead() {
   } else if (c.mode === 'process') {
     act = sub ? `<span class="stamp">SUBMITTED</span>` : '<span class="neg">Not submitted: this is their last saved draft</span>';
   } else if (c.mode === 'archive') act = '<span class="muted">Archived sheet</span>';
+  if (c.mode !== 'archive') act += `<div class="row end" style="margin-top:6px"><button class="btn q sm" data-a="pdfnow">Save a PDF copy</button></div>`;
   S.justStamped = false;
   const dl = g.deadlines || {};
   const dls = c.mode === 'live' && g.phase === 'open' && (dl.trade || dl.submit)
@@ -465,6 +470,81 @@ function assetDoes(a) {
   return out.join('; ');
 }
 
+// ---------- printable copies: a clean document per turn, saved through the browser's "Save as PDF" ----------
+function dossier(c) {
+  const sc = c.snap?.scenario || scen(), s = c.sheet, st = s.start, f = fac(c.fid) || { name: '?' };
+  const d = { ...G.emptyDraft(), ...s.draft }; d.mil = { hq: {}, u: {}, hqt: {}, raise: [], ...(d.mil || {}) };
+  const r = G.computeSheet(sc, st, d, { territories: c.snap?.territories || S.D.territories, fid: c.fid });
+  const cur = sc.currency, M = v => money(v, cur), nm = k => G.itemName(sc, k);
+  const part = (title, body) => body ? `<section class="d-sec"><h2>${e(title)}</h2>${body}</section>` : '';
+  const tbl = (head, list, numCols = []) => list.length ? `<table class="d-t"><thead><tr>${head.map((h, i) => `<th class="${numCols.includes(i) ? 'n' : ''}">${e(h)}</th>`).join('')}</tr></thead><tbody>${list.map(row => `<tr>${row.map((x, i) => `<td class="${numCols.includes(i) ? 'n' : ''}">${x ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
+  const prose = t => (t && String(t).trim() ? `<div class="prose">${G.md(t)}</div>` : '');
+  const chips = items => Object.entries(items || {}).filter(([, q]) => q).map(([k, q]) => `${e(nm(k))} <b>${q}</b>`).join(', ') || 'nothing';
+  const flags = ref => r.warnings.filter(w => w.ref === ref).map(w => `<div class="d-flag">${e(w.msg)}</div>`).join('');
+  const assetName = id => { const a = st.assets.find(x => x.id === id); return a ? `${a.name || G.typeOf(sc, a.type).name}${a.territory ? ` (${a.territory})` : ''}` : ''; };
+  const hqName = id => st.hqs.find(h => h.id === id)?.name || { reserve: 'Reserve', shq: 'Supreme HQ' }[id] || '';
+  const status = s.status === 'submitted' ? `Submitted ${s.submittedAt ? when(s.submittedAt) : ''}${s.submittedBy ? ` by ${e(s.submittedBy)}` : ''}` : c.mode === 'live' ? `Draft as of ${when(Date.now())}` : 'Not submitted (last saved draft)';
+
+  const finance = tbl(['', '', 'Amount'], [['Carried over', '', M(r.finance.start)], ...r.finance.lines.map(l => [e(l.label), `<span class="d-note">${e(l.note || '')}</span>`, G.signed(l.amount, cur)]), ['<b>Available after Finance</b>', '', `<b>${M(r.finance.total)}</b>`]], [2]);
+  const DIR = { sell: 'Sell', buy: 'Buy', send: 'Send', receive: 'Receive', pay: 'Pay', collect: 'Collect' };
+  const trade = tbl(['With', 'Action', 'Item', 'Qty', 'Result'], d.trade.map(t => { const x = r.trade.find(y => y.id === t.id) || {};
+    return [e(t.with === 'market' ? 'Market' : t.who || 'Another nation'), DIR[t.dir] || e(t.dir), ['pay', 'collect'].includes(t.dir) ? '' : e(nm(t.item)), ['pay', 'collect'].includes(t.dir) ? '' : num(t.qty), (x.cash ? G.signed(x.cash, cur) : '—') + (x.flags || []).map(fl => `<div class="d-note">${e(fl)}</div>`).join('') + flags(t.id)]; }), [3, 4]);
+  const gen = tbl(['Source', '', 'Produced'], [...r.gen.map(g => [e(g.label), `<span class="d-note">${e(g.note || '')}</span>`, g.cash ? G.signed(g.cash, cur) : `+${g.qty} ${e(nm(g.item))}`]),
+    ...r.make.map(m => { const o = d.make.find(x => x.id === m.id) || {}; return [`${e(assetName(o.asset))}: ${{ item: 'manufacture', goods: 'trade goods', domestic: 'domestic products' }[m.mode] || ''}`, `${m.qty} slot${m.qty === 1 ? '' : 's'}`, Object.entries(m.out).map(([k, q]) => `+${q} ${e(nm(k))}`).join(', ') || (m.cash ? G.signed(m.cash, cur) : '—')]; }),
+    ...(r.food ? [['Feeding the people', `<span class="d-note">${r.food.need} needed</span>`, `−${r.food.need} ${e(nm(r.food.item))}`]] : [])], [2]);
+  const stock = r.snaps.find(x => x.phase === 'generation');
+  const industry = tbl(['Project', 'Cost', 'Materials'], r.build.map(b => [e(b.label) + flags(b.id), M(b.cost), e(G.matsText(sc, b.mats))]), [1]);
+  const unitRow = u => { const o = d.mil.u[u.id] || {}, ut = G.unitTypeOf(sc, u.type);
+    return [e(u.name), e(ut.name), `${num(u.steps)}/${num(u.max) || num(u.steps)}`, G.ROMAN(G.levelOf(sc, u)), e(o.orders || ''), [o.to ? `to ${e(hqName(o.to))}` : '', o.train ? `trains at ${e(assetName(o.train))}${num(o.bonus) ? ` (+${num(o.bonus)})` : ''}` : ''].filter(Boolean).join('; ')]; };
+  const units = list => tbl(['Unit', 'Type', 'Steps', 'Level', 'Orders', 'Moves and training'], list.map(unitRow));
+  const military = st.hqs.map(h => `<div class="d-blk"><h3>${e(h.name)} <span class="d-note">${num(h.steps)}/${num(h.max) || num(h.steps)} steps${h.loc ? `, ${e(h.loc)}` : ''}</span></h3>${d.mil.hq[h.id]?.orders ? `<p><b>Orders:</b> ${e(d.mil.hq[h.id].orders)}</p>` : ''}${units(st.units.filter(u => u.hq === h.id))}</div>`).join('')
+    + (() => { const loose = st.units.filter(u => !st.hqs.some(h => h.id === u.hq)); return loose.length ? `<div class="d-blk"><h3>Supreme HQ and reserve</h3>${units(loose)}</div>` : ''; })()
+    + (d.mil.raise.length ? `<h3>New units</h3>` + tbl(['Name', 'Type', 'Raised at', 'Assigned to'], d.mil.raise.map(x => [e(x.name || 'New unit'), e(G.unitTypeOf(sc, x.type).name), e(assetName(x.base)), e(hqName(x.to || 'reserve'))])) : '')
+    + r.warnings.filter(w => w.phase === 'military').map(w => `<div class="d-flag">${e(w.msg)}</div>`).join('');
+  const opBlk = (title, meta, text) => `<div class="d-blk"><h3>${e(title || 'Untitled')}</h3>${meta ? `<p class="d-note">${meta}</p>` : ''}${prose(text)}</div>`;
+  const ops = d.ops.map(o => opBlk(o.name, [o.target && `Target: ${e(o.target)}`, o.forces && `Forces: ${e(o.forces)}`, num(o.inf) && `${num(o.inf)} Influence`, num(o.intr) && `${num(o.intr)} Intrigue`].filter(Boolean).join('. '), o.text)).join('');
+  const agentName = id => st.agents.find(a => a.id === id)?.name;
+  const inf = `<p>${r.influence.available} Influence available; ${r.influence.ops} used on operations${r.influence.sold ? `, ${r.influence.sold} sold` : ''}${r.influence.bought ? `, ${r.influence.bought} bought` : ''}.</p>`
+    + d.inf.map(o => opBlk(o.name, [o.target && `Target: ${e(o.target)}`, `${num(o.points)} points`, agentName(o.agent) && `Agent: ${e(agentName(o.agent))}`].filter(Boolean).join('. '), o.text)).join('');
+  const intr = `<p>${r.intrigue.available} Intrigue available; ${r.intrigue.spent} used. Counter-Intrigue ${r.intrigue.counter}.</p>`
+    + d.intr.map(o => opBlk(o.name, [o.target && `Target: ${e(o.target)}`, `${num(o.points)} points`, o.counter && 'counter-intelligence', agentName(o.agent) && `Agent: ${e(agentName(o.agent))}`].filter(Boolean).join('. '), o.text)).join('');
+  const agents = st.agents.filter(a => d.agents?.[a.id]).map(a => `<div class="d-blk"><h3>${e(a.name)}</h3>${prose(d.agents[a.id])}</div>`).join('');
+  const press = d.press.map(p => `<div class="d-blk"><h3>${e(p.title || 'Press release')}</h3>${prose(p.text)}</div>`).join('');
+  const E = r.end;
+  const endPart = `<p><b>${M(E.money)}</b> carried forward. Stockpile: ${chips(E.items)}.</p>`;
+  const cols = [['start', 'Start'], ['finance', 'Finance'], ['trade', 'Trade'], ['generation', 'Stockpile'], ['industry', 'Industry'], ['military', 'Military'], ['end', 'End']];
+  const at = Object.fromEntries(r.snaps.map(x => [x.phase, x]));
+  const keys = [...new Set(r.snaps.flatMap(x => Object.entries(x.items).filter(([, q]) => q).map(([k]) => k)))];
+  const ledger = tbl(['', ...cols.map(([, l]) => l)], [[`<b>Money</b>`, ...cols.map(([k]) => `<b>${Math.round(at[k]?.money ?? 0).toLocaleString()}</b>`)], ...keys.map(k => [e(nm(k)), ...cols.map(([p]) => num(at[p]?.items[k]))])], [1, 2, 3, 4, 5, 6, 7])
+    + (r.warnings.length ? `<h3>Flagged at the time</h3>${r.warnings.map(w => `<div class="d-flag">${e(w.msg)}</div>`).join('')}` : '');
+
+  return `<article class="dossier">
+    <header class="d-cover">${flagImg(f, 'lg')}<div><div class="d-game">${e(S.D.game.name)}</div><h1>${e(f.name)}</h1>
+      <div class="d-game">Turn ${c.turn}: ${e(c.label)}${f.leaders ? `. Led by ${e(f.leaders)}` : ''}</div><div class="d-note">${status}</div></div></header>
+    ${part('Report from the GM', prose(s.gmSide))}
+    ${part('Finance', finance)}${part('Trade', trade)}${part('Asset generation', gen)}
+    ${part('Stockpile', stock ? `<p><b>${M(stock.money)}</b>. ${chips(stock.items)}.</p>` : '')}
+    ${part('Industry', industry)}${part('Military', military)}${part('Recon', prose(d.recon))}${part('Military operations', ops)}
+    ${part('Influence', inf)}${part('Intrigue', intr)}${part('Agents', agents)}
+    ${part('Special projects', prose(d.projects))}${part('Narrative', prose(d.narrative))}${part('Press releases', press)}${part('Notes to the GM', prose(d.summary))}
+    ${part('End of turn', endPart)}${part('Ledger', ledger)}
+    ${c.report ? part(`What happened: the GM’s report after Turn ${c.turn}`, prose(c.report)) : ''}
+    ${c.news ? part(`The newspaper, Turn ${c.turn}`, prose(c.news)) : ''}
+  </article>`;
+}
+async function printDocs(docs, title) {
+  const area = $('#printarea');
+  area.innerHTML = docs.map(dossier).join('');
+  const t0 = document.title; document.title = title.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ');
+  await document.fonts.ready;
+  await Promise.all([...area.querySelectorAll('img')].map(i => (i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; }))));
+  document.body.classList.add('printing');
+  const done = () => { document.body.classList.remove('printing'); area.innerHTML = ''; document.title = t0; window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  toast('In the print window, choose “Save as PDF” as the destination.');
+  window.print();
+}
+
 // ---------- GM: the faction state editor ----------
 function stateEditor() {
   const st = S.st, sc = scen();
@@ -477,13 +557,13 @@ function stateEditor() {
     if (t.boost === '*') return fIn('st', p + '.target', a.target, { ph: 'index ids, e.g. industry', w: '130px' });
     if (t.train === '*') return fSel('st', p + '.target', a.target, opt('', 'Branch', a.target) + branchOpts(a.target));
     return ''; };
-  const hqSel = (cur, p) => fSel('st', p, cur, st.hqs.map(h => opt(h.id, h.name, cur)).join('') + opt('reserve', 'Reserve', cur) + opt('shq', 'Supreme HQ', cur));
+  const hqSel = (cur, p) => fSel('st', p, cur, st.hqs.map(h => opt(h.id, h.name, cur)).join('') + opt('reserve', 'Reserve', cur) + opt('shq', 'Supreme HQ', cur), { kind: 'hq' });
   return `${terrList()}
     <h3>Treasury and stockpile</h3>${lab(`Money (${sc.currency})`, fNum('st', 'money', st.money))}${itemGrid}
     <h3>Indices</h3><div class="fgrid">${sc.indices.map(x => lab(x.name, fNum('st', `indices.${x.id}`, st.indices[x.id] || 0))).join('')}</div>
     <h3>Standing income and upkeep</h3><p class="hint">Paid every turn at Finance. Use a negative amount for upkeep, like mercenary pay.</p>
     ${rows('st', 'income', st.income, [{ h: 'Label', f: (r, p) => fIn('st', p + '.label', r.label) }, { h: 'Amount', num: 1, f: (r, p) => fNum('st', p + '.amount', r.amount) }, { h: 'Note', f: (r, p) => fIn('st', p + '.note', r.note) }], { add: 'Add line', tpl: 'sincome' })}
-    <h3>Characters</h3>${rows('st', 'characters', st.characters, [{ h: 'Name', f: (r, p) => fIn('st', p + '.name', r.name) }, { h: 'Ability', f: (r, p) => fIn('st', p + '.text', r.text) }, { h: `${sc.currency}/turn`, num: 1, f: (r, p) => fNum('st', p + '.money', r.money, { w: '70px' }) }, { h: 'Inf', num: 1, f: (r, p) => fNum('st', p + '.influence', r.influence, { w: '56px' }) }, { h: 'Int', num: 1, f: (r, p) => fNum('st', p + '.intrigue', r.intrigue, { w: '56px' }) }], { add: 'Add character', tpl: 'char' })}
+    <h3>Characters</h3>${rows('st', 'characters', st.characters, [{ h: 'Name', f: (r, p) => fIn('st', p + '.name', r.name) }, { h: 'Ability', f: (r, p) => fIn('st', p + '.text', r.text) }, { h: `${sc.currency}/turn`, num: 1, f: (r, p) => fNum('st', p + '.money', r.money || 0, { w: '70px' }) }, { h: 'Inf', num: 1, f: (r, p) => fNum('st', p + '.influence', r.influence || 0, { w: '56px' }) }, { h: 'Int', num: 1, f: (r, p) => fNum('st', p + '.intrigue', r.intrigue || 0, { w: '56px' }) }], { add: 'Add character', tpl: 'char' })}
     <h3>Assets</h3>${rows('st', 'assets', st.assets, [
       { h: 'Name', f: (r, p) => fIn('st', p + '.name', r.name) },
       { h: 'Type', f: (r, p) => fSel('st', p + '.type', r.type, typeOpts(r.type), { r: 1 }) },
@@ -494,7 +574,7 @@ function stateEditor() {
       { h: 'Extra slots', num: 1, f: (r, p) => G.typeOf(sc, r.type).train ? fNum('st', p + '.extraSlots', r.extraSlots || 0, { w: '56px' }) : '' },
     ], { add: 'Add asset', tpl: 'asset' })}
     <h3>Disasters</h3>${rows('st', 'disasters', st.disasters, [{ h: 'Disaster', f: (r, p) => fIn('st', p + '.name', r.name) }, { h: 'Where', f: (r, p) => fIn('st', p + '.where', r.where, { list: 'terrs' }) }, { h: 'Effect', f: (r, p) => fIn('st', p + '.text', r.text) }, { h: 'Clear for', num: 1, f: (r, p) => fNum('st', p + '.cost', r.cost) }, { h: 'and materials', f: (r, p) => fIn('st', p + '.mats', r.mats, { ph: 'e.g. 2 iron' }) }], { add: 'Add disaster', tpl: 'disaster' })}
-    <h3>Headquarters</h3>${rows('st', 'hqs', st.hqs, [{ h: 'Name', f: (r, p) => fIn('st', p + '.name', r.name) }, { h: 'Branch', f: (r, p) => fSel('st', p + '.branch', r.branch, branchOpts(r.branch)) }, { h: 'Steps', num: 1, f: (r, p) => fNum('st', p + '.steps', r.steps, { w: '60px' }) }, { h: 'Max', num: 1, f: (r, p) => fNum('st', p + '.max', r.max, { w: '60px' }) }, { h: 'Level (blank = auto)', num: 1, f: (r, p) => fNum('st', p + '.lv', r.lv || '', { blank: 1, w: '60px' }) }, { h: 'Location', f: (r, p) => fIn('st', p + '.loc', r.loc, { list: 'terrs' }) }], { add: 'Add HQ', tpl: 'hq' })}
+    <h3>Headquarters</h3>${rows('st', 'hqs', st.hqs, [{ h: 'Name', f: (r, p) => fIn('st', p + '.name', r.name, { names: 'hq:' + r.id }) }, { h: 'Branch', f: (r, p) => fSel('st', p + '.branch', r.branch, branchOpts(r.branch)) }, { h: 'Steps', num: 1, f: (r, p) => fNum('st', p + '.steps', r.steps, { w: '60px' }) }, { h: 'Max', num: 1, f: (r, p) => fNum('st', p + '.max', r.max, { w: '60px' }) }, { h: 'Level (blank = auto)', num: 1, f: (r, p) => fNum('st', p + '.lv', r.lv || '', { blank: 1, w: '60px' }) }, { h: 'Location', f: (r, p) => fIn('st', p + '.loc', r.loc, { list: 'terrs' }) }], { add: 'Add HQ', tpl: 'hq' })}
     <h3>Units</h3>${rows('st', 'units', st.units, [{ h: 'Name', f: (r, p) => fIn('st', p + '.name', r.name) }, { h: 'Type', f: (r, p) => fSel('st', p + '.type', r.type, utypeOpts(r.type)) }, { h: 'HQ', f: (r, p) => hqSel(r.hq, p + '.hq') }, { h: 'Steps', num: 1, f: (r, p) => fNum('st', p + '.steps', r.steps, { w: '60px' }) }, { h: 'Max', num: 1, f: (r, p) => fNum('st', p + '.max', r.max, { w: '60px' }) }, { h: 'Level', num: 1, f: (r, p) => fNum('st', p + '.lv', r.lv || '', { blank: 1, w: '56px', ph: 'auto' }) }, { h: 'Location', f: (r, p) => fIn('st', p + '.loc', r.loc, { list: 'terrs', w: '110px' }) }, { h: 'Equipment and notes', f: (r, p) => fIn('st', p + '.notes', r.notes) }], { add: 'Add unit', tpl: 'unit' })}
     <h3>Agents</h3>${blocks('st', 'agents', st.agents, (r, p) => `<div class="row">${lab('Name', fIn('st', p + '.name', r.name))}${fCb('st', p + '.active', r.active !== false, 'Active')}</div>${lab('Background and abilities', fTa('st', p + '.text', r.text, { rows: 3 }))}`, { add: 'Add agent', tpl: 'agent' })}
     <h3>Notes on their sheet</h3><p class="hint">The player sees these with their holdings.</p>${fTa('st', 'notes', st.notes, { rows: 3 })}`;
@@ -548,7 +628,7 @@ function nationPage() {
 function profileEditor() {
   const p = S.pf;
   return `<div class="row" style="margin:12px 0">${flagImg(p, 'lg')}<div class="row"><button class="btn q" data-a="flag">Upload a flag</button>${p.flag ? '<button class="btn q" data-a="flagclear">Remove flag</button>' : ''}</div></div>
-    <div class="fgrid wide">${lab('Name', fIn('pf', 'name', p.name))}${lab('Leaders', fIn('pf', 'leaders', p.leaders, { ph: 'e.g. Chairman Sagones, Col. Mihalis Kelleas' }))}${lab('Motto', fIn('pf', 'motto', p.motto))}${lab('Map color', `<input type="color" data-b="pf:color" value="${e(p.color || '#888888')}">`)}</div>
+    <div class="fgrid wide">${lab('Name', fIn('pf', 'name', p.name, { names: 'fac:' + p.id }))}${lab('Leaders', fIn('pf', 'leaders', p.leaders, { ph: 'e.g. Chairman Sagones, Col. Mihalis Kelleas' }))}${lab('Motto', fIn('pf', 'motto', p.motto))}${lab('Map color', `<input type="color" data-b="pf:color" value="${e(p.color || '#888888')}">`)}</div>
     ${mdbox('pf', 'bio', p.bio, { rows: 6, label: 'Introduce your nation' })}`;
 }
 
@@ -623,11 +703,11 @@ function archivePage() {
   if (last < 1) return paperMsg('Nothing archived yet', 'Released turns appear here, with each sheet and the GM’s report on what happened.');
   const turns = Array.from({ length: last }, (_, i) => last - i);
   const gm = isGM();
-  const side = `<div class="side"><h3>Turns</h3>${turns.map(n => `<button class="it" data-a="selarch" data-v="${n}" aria-current="${n === S.sel.arch}">Turn ${n}<span class="meta">${e(G.turnLabel(scen(), n))}</span></button>`).join('')}
+  const side = `<div class="side"><h3>Turns</h3>${turns.map(n => `<button class="it" data-a="selarch" data-v="${n}" aria-current="${n === S.sel.arch}">Turn ${n}<span class="meta">${e(tlabel(n))}</span></button>`).join('')}
     ${gm ? `<h3>Nation</h3><div class="actions"><select data-nav="archFac">${players().map(f => opt(f.id, f.name, S.sel.archFac)).join('')}</select></div>` : ''}</div>`;
   const c = S.cur;
   const body = c?.mode === 'archive' && c.sheet
-    ? sheetLayout(`<div class="paper"><h2>What happened after Turn ${c.turn}</h2>${c.report ? `<div class="prose">${G.md(c.report)}</div>` : '<p class="muted">The GM didn’t write a report for this turn.</p>'}</div>`)
+    ? sheetLayout(`<div class="paper"><div class="row"><h2>What happened after Turn ${c.turn}</h2><span class="spacer"></span><button class="btn q sm" data-a="pdfturn">Save Turn ${c.turn} as PDF</button><button class="btn q sm" data-a="pdfall">Save every turn as one PDF</button></div>${c.report ? `<div class="prose">${G.md(c.report)}</div>` : '<p class="muted">The GM didn’t write a report for this turn.</p>'}</div>`)
     : paperMsg('No sheet', 'There’s no sheet for that turn.');
   return `<div class="split">${side}<div>${body}</div></div>`;
 }
@@ -640,7 +720,7 @@ function dashPage() {
     const np = players().length, nn = D.factions.length - np, nm = D.members.filter(m => m.role === 'player').length;
     const step = (n, done, title, text, tab) => `<li class="${done ? 'pos' : ''}" style="margin:8px 0"><b>${title}</b>${done ? ' ✓' : ''}<div class="hint">${text} <button class="btn q sm" data-a="tab" data-v="${tab}">Open</button></div></li>`;
     return `<div class="paper narrow"><h1>Set up ${e(g.name)}</h1><p class="hint">Build the world, invite your players, then start Turn 1. You can change anything later.</p>${keep}
-      <ol>${step(1, true, 'Check the rules and market', 'Starts from the 1973 template. Adjust prices, assets, indices and house rules.', 'scenario')}
+      <ol>${step(1, true, 'Check the rules, market and calendar', `Starts from the 1973 template. Adjust prices, assets, indices, house rules and the starting date (now ${e(G.fmtDate(G.startDate(scen())) || 'not set')}).`, 'scenario')}
       ${step(2, np > 0, `Add nations (${np} player, ${nn} NPC)`, 'Player nations get turn sheets. NPC nations are run by you.', 'factions')}
       ${step(3, nm > 0, `Invite players (${nm})`, 'Each player gets a private link. Send it by DM, not in a public channel.', 'factions')}
       ${step(4, D.territories.length > 0, `Add territories (${D.territories.length})`, 'Population, owner, features and disruptions drive taxes.', 'world')}
@@ -650,19 +730,37 @@ function dashPage() {
   const st = D.status, subN = st.filter(s => s.status === 'submitted').length;
   const board = `<div class="tbl-wrap"><table class="t"><thead><tr><th>Nation</th><th>Sheet</th><th>Last saved</th><th>Submitted</th><th></th></tr></thead><tbody>${st.map(s => `<tr><td>${flagImg(fac(s.fid))} ${e(s.name)}</td><td class="state ${s.status}">${s.status === 'none' ? 'no sheet' : s.status}</td><td>${when(s.savedAt) || '<span class="muted">never</span>'}</td><td>${when(s.submittedAt)}</td><td>${s.status === 'submitted' && g.phase === 'open' ? `<button class="btn q sm" data-a="unlock" data-v="${s.fid}">Unlock</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
   if (g.phase === 'open') {
-    return `<div class="paper narrow"><h1>Turn ${g.turn}: ${e(g.label)}</h1><p class="hint">${subN} of ${st.length} sheets submitted.</p>${board}
+    return `<div class="paper narrow"><h1>Turn ${g.turn}: ${e(g.label)}</h1><p class="hint">${subN} of ${st.length} sheets submitted.</p>${board}${dateFixer()}
       <h3>Deadlines</h3><div class="fgrid wide">${lab('Everyone reaches Trade by', `<input type="datetime-local" data-b="dl:trade" value="${e(S.dl?.trade || '')}">`)}${lab('Sheets submitted by', `<input type="datetime-local" data-b="dl:submit" value="${e(S.dl?.submit || '')}">`)}</div>
       <p class="hint">Players see these on their sheets. <span id="savestate" class="savestate"></span></p>
       <div class="row" style="margin-top:18px"><button class="btn big" data-a="process">Close the turn and start processing</button><span class="hint">Locks every sheet. Unsubmitted sheets are processed as last saved.</span></div>${keep}</div>`;
   }
-  return `<div class="paper narrow"><h1>Processing Turn ${g.turn}</h1><p class="hint">Sheets are locked. Work through these, then release every nation’s next turn at once.</p>${board}
+  return `<div class="paper narrow"><h1>Processing Turn ${g.turn}: ${e(g.label)}</h1><p class="hint">Sheets are locked. Work through these, then release every nation’s next turn at once.</p>${board}
     <ol><li style="margin:8px 0"><b>Read each sheet and write its results</b><div class="hint">Resolve operations, intrigue and battles; adjust holdings; write the GM’s report. <button class="btn q sm" data-a="tab" data-v="process">Process turn</button></div></li>
     <li style="margin:8px 0"><b>Update the map</b><div class="hint">Territories that changed hands, new disruptions. Changes apply on release. <button class="btn q sm" data-a="tab" data-v="world">Map and news</button></div></li>
     <li style="margin:8px 0"><b>Check next turn’s prices</b><div class="hint">See what moved and override anything. <button class="btn q sm" data-a="tab" data-v="market">Market</button></div></li>
     <li style="margin:8px 0"><b>Write the newspaper</b><div class="hint">Published to everyone with Turn ${g.turn + 1}. <button class="btn q sm" data-a="tab" data-v="world">Map and news</button></div></li></ol>
+    <h3>How much time does this turn cover?</h3>
+    <div class="row"><span>Advance the calendar by</span><input type="number" min="0" data-adv="n" value="${num(S.adv?.n ?? g.advance?.n ?? 1)}" style="width:70px" aria-label="Amount of time">
+      <select data-adv="unit" aria-label="Unit of time">${unitOpts(S.adv?.unit ?? g.advance?.unit ?? 'months')}</select>
+      <span>so Turn ${g.turn + 1} is <b id="advpreview"></b></span></div>
     <div class="row" style="margin-top:18px"><button class="btn big red" data-a="release">Release Turn ${g.turn + 1} to everyone</button><button class="btn q" data-a="reopen">Reopen Turn ${g.turn} instead</button></div>${keep}</div>`;
 }
 
+// Correct the in-game date of the current turn.
+function dateFixer() {
+  const d = S.D.game.date;
+  if (!d) return '<p class="hint">No in-game calendar: set a first-turn month under Rules and scenario to date your turns.</p>';
+  return `<h3>In-game date</h3><div class="row"><select id="fixmonth" aria-label="Month">${G.MONTHS.map((m, i) => opt(i + 1, m, d.m)).join('')}</select>
+    <input id="fixyear" type="number" value="${d.y}" style="width:84px" aria-label="Year"><select id="fixweek" aria-label="Week">${opt(0, 'no week', d.w) + [1, 2, 3, 4].map(w => opt(w, `Week ${w}`, d.w)).join('')}</select>
+    <button class="btn q sm" data-a="fixdate">Change this turn’s date</button></div>`;
+}
+function advPreview() {
+  const el = $('#advpreview'); if (!el) return;
+  S.adv = { n: num($('[data-adv="n"]')?.value), unit: $('[data-adv="unit"]')?.value || 'months' };
+  const d = S.D.game.date;
+  el.textContent = d ? G.fmtDate(G.advanceDate(d, S.adv)) : `Turn ${S.D.game.turn + 1} (no calendar set)`;
+}
 function processPage() {
   const list = players(), fid = S.sel.proc;
   const side = `<div class="side"><h3>Nations</h3>${list.map(f => { const s = S.D.status.find(x => x.fid === f.id); return `<button class="it" data-a="selproc" data-v="${f.id}" aria-current="${f.id === fid}">${flagImg(f)} ${e(f.name)}<span class="meta state ${s?.status}">${s?.status === 'submitted' ? 'submitted' : 'draft'}</span></button>`; }).join('')}</div>`;
@@ -678,7 +776,7 @@ function processPage() {
 
 function factionsPage() {
   const D = S.D, fid = S.sel.fac, f = fac(fid);
-  const item = x => `<button class="it" data-a="selfac" data-v="${x.id}" aria-current="${x.id === fid}">${flagImg(x)} ${e(x.name)}<span class="meta">${D.members.filter(m => m.faction === x.id).length || ''}</span></button>`;
+  const item = x => `<button class="it" data-a="selfac" data-v="${x.id}" aria-current="${x.id === fid}">${flagImg(x)} <span data-name-of="fac:${x.id}">${e(x.name)}</span><span class="meta">${D.members.filter(m => m.faction === x.id).length || ''}</span></button>`;
   const side = `<div class="side"><h3>Player nations</h3>${players().map(item).join('') || '<p class="muted small" style="padding:0 12px">None yet.</p>'}
     <h3>NPC nations</h3>${D.factions.filter(x => x.npc).map(item).join('') || '<p class="muted small" style="padding:0 12px">None yet.</p>'}
     <button class="it" data-a="selfac" data-v="__gm" aria-current="${fid === '__gm'}">Game masters</button>
@@ -698,7 +796,7 @@ function factionsPage() {
   if (tab === 'holdings') body = `<p class="hint">${f.npc ? 'NPC nations don’t submit sheets; keep their numbers here.' : phase === 'setup' ? 'What they start Turn 1 with.' : phase === 'open' ? 'Changes show on their current sheet right away.' : 'What they start next turn with. Same as the Process turn tab.'}</p>${S.st ? stateEditor() : '<p class="muted">Loading…</p>'}`;
   if (tab === 'report') body = phase === 'processing' ? '<p class="hint">Write this turn’s report in Process turn.</p>' : `<p class="hint">${phase === 'setup' ? 'Shown at the top of their Turn 1 sheet: the state of their nation, the situation, their opening secrets.' : 'The report at the top of their current sheet. Edit it to correct or add something.'}</p>${mdbox('tx', 'brief', S.tx.brief, { rows: 14 })}`;
   if (tab === 'notes') body = `<div class="gm-only"><span class="gml">Only GMs see this</span>${fTa('tx', 'gmNotes', S.tx.gmNotes, { rows: 10, ph: 'Secret plans, hidden forces, what they don’t know yet…' })}</div>`;
-  return `<div class="split">${side}<div class="paper"><div class="row">${flagImg(f, 'lg')}<div><h1>${e(f.name)}</h1><span class="muted">${f.npc ? 'NPC nation' : 'Player nation'}</span></div><span class="spacer"></span><span id="savestate" class="savestate"></span></div>
+  return `<div class="split">${side}<div class="paper"><div class="row">${flagImg(f, 'lg')}<div><h1 data-name-of="fac:${f.id}">${e(f.name)}</h1><span class="muted">${f.npc ? 'NPC nation' : 'Player nation'}</span></div><span class="spacer"></span><span id="savestate" class="savestate"></span></div>
     <div class="subtabs">${tabs.map(([k, l]) => `<button data-a="subtab" data-k="facTab" data-v="${k}" aria-current="${tab === k}">${l}</button>`).join('')}</div>${body}</div></div>`;
 }
 const inviteLink = key => `${location.origin}/?g=${S.code}#k=${key}`;
@@ -726,7 +824,7 @@ function gmWorldPage() {
       { h: 'GM notes', cls: 'gm-cell', f: (r, p) => fIn('tr', p + '.gm', r.gm) },
     ], { add: 'Add territory', tpl: 'terr' }).replaceAll('data-b="tr:.', 'data-b="tr:')}
     <details><summary class="small">Add many at once</summary><p class="hint">One per line: name, population, kind (land, city or sea). Example: <i>Huiyi, 3, land</i></p><textarea id="bulkterr" rows="5"></textarea><button class="btn q sm" data-a="bulkterr">Add these</button></details></div>
-    <div class="paper"><div class="row"><h1>Newspaper</h1><span class="spacer"></span><label class="small">For <select data-nav="newsTurn">${Array.from({ length: Math.max(1, D.game.turn + (next ? 1 : 0)) }, (_, i) => i + 1).map(n => opt(n, `Turn ${n}, ${G.turnLabel(scen(), n)}`, nt)).join('')}</select></label></div>
+    <div class="paper"><div class="row"><h1>Newspaper</h1><span class="spacer"></span><label class="small">For <select data-nav="newsTurn">${Array.from({ length: Math.max(1, D.game.turn + (next ? 1 : 0)) }, (_, i) => i + 1).map(n => opt(n, `Turn ${n}, ${tlabel(n)}`, nt)).join('')}</select></label></div>
     <p class="hint">${nt > D.game.turn ? 'Published to everyone when you release this turn.' : 'Everyone can read this now.'} Press releases from this turn’s sheets are on each nation’s sheet under Narrative.</p>
     ${mdbox('tx', 'news', S.tx.news, { rows: 18 })}</div>`;
 }
@@ -736,16 +834,20 @@ function scenarioPage() {
   const n = (label, path, o = {}) => lab(label, fNum('sc', path, getPath(sc, path), o));
   const tabs = [['rules', 'General and rules'], ['items', 'Items and market'], ['indices', 'Indices and branches'], ['assets', 'Asset types'], ['units', 'Unit types'], ['house', 'House rules']];
   let body = '';
-  if (tab === 'rules') body = `<div class="fgrid wide">${lab('Scenario name', fIn('sc', 'name', sc.name))}${lab('First turn (month)', `<input type="month" data-b="sc:start" value="${e(sc.start || '')}">`)}${n('Months per turn', 'monthsPerTurn')}${lab('Currency symbol', fIn('sc', 'currency', sc.currency))}</div>
-    <h3>Money and territory</h3><div class="fgrid">${n('Tax per population point', 'rules.taxPerPop')}${n('City tax multiplier', 'rules.cityTaxMult')}${n('Tax lost per disruption', 'rules.disruptionTax')}${n('Influenced territory share (0–1)', 'rules.influencedShare')}${n('Food eaten per population (0 = off)', 'rules.foodPerPop')}${lab('Food item', fSel('sc', 'rules.foodItem', R.foodItem, itemOpts(R.foodItem)))}</div>
-    <h3>Construction</h3><div class="fgrid">${n('Each asset level costs × last', 'rules.assetGrowth')}${lab('Discount index', fSel('sc', 'rules.discount.index', R.discount.index, indexOpts(R.discount.index)))}${n('% off per point', 'rules.discount.perPoint')}${n('…for each point above', 'rules.discount.above')}${n('Maximum % off', 'rules.discount.max')}<div>${fCb('sc', 'rules.discount.onIndices', R.discount.onIndices, 'Also discounts index raises')}</div></div>
-    <h3>Factories</h3><div class="fgrid">${n('Domestic products: per Industry', 'rules.factory.domesticPerIndex')}${n('Idle factory: per Industry per level', 'rules.factory.idlePerIndexLevel')}${lab('Trade goods item', fSel('sc', 'rules.factory.goodsItem', R.factory.goodsItem, itemOpts(R.factory.goodsItem)))}</div>
+  sc.advance ||= G.defaultAdvance(sc);
+  if (tab === 'rules') body = `<div class="fgrid wide">${lab('Scenario name', fIn('sc', 'name', sc.name))}${lab('Currency symbol', fIn('sc', 'currency', sc.currency))}</div>
+    <h3>Calendar</h3><p class="hint">Turn 1’s date. After that, you choose how much time passes each time you release a turn${S.D.game.turn ? '; to fix the current turn’s date, use the Dashboard' : ''}.</p>
+    <div class="fgrid">${lab('First turn: month', `<input type="month" data-b="sc:start" value="${e(sc.start || '')}">`)}${lab('First turn: week', fSel('sc', 'startWeek', sc.startWeek || 0, opt(0, 'Don’t track weeks', sc.startWeek || 0) + [1, 2, 3, 4].map(w => opt(w, `Week ${w}`, sc.startWeek || 0)).join(''), { r: 1 }))}
+      ${lab('Usual time per turn', `<span class="row">${fNum('sc', 'advance.n', sc.advance.n, { w: '64px' })}${fSel('sc', 'advance.unit', sc.advance.unit, unitOpts(sc.advance.unit))}</span>`)}<div class="note" style="align-self:end">Turn 1: <b>${e(G.fmtDate(G.startDate(sc)) || 'no date set')}</b></div></div>
+    <h3>Money and territory</h3><div class="fgrid">${n('Tax per population point', 'rules.taxPerPop')}${n('City tax multiplier', 'rules.cityTaxMult')}${n('Tax lost per disruption', 'rules.disruptionTax')}${n('Influenced territory share (0–1)', 'rules.influencedShare')}${n('Food eaten per population (0 = off)', 'rules.foodPerPop')}${lab('Food item', fSel('sc', 'rules.foodItem', R.foodItem, itemOpts(R.foodItem), { kind: 'item' }))}</div>
+    <h3>Construction</h3><div class="fgrid">${n('Each asset level costs × last', 'rules.assetGrowth')}${lab('Discount index', fSel('sc', 'rules.discount.index', R.discount.index, indexOpts(R.discount.index), { kind: 'index' }))}${n('% off per point', 'rules.discount.perPoint')}${n('…for each point above', 'rules.discount.above')}${n('Maximum % off', 'rules.discount.max')}<div>${fCb('sc', 'rules.discount.onIndices', R.discount.onIndices, 'Also discounts index raises')}</div></div>
+    <h3>Factories</h3><div class="fgrid">${n('Domestic products: per Industry', 'rules.factory.domesticPerIndex')}${n('Idle factory: per Industry per level', 'rules.factory.idlePerIndexLevel')}${lab('Trade goods item', fSel('sc', 'rules.factory.goodsItem', R.factory.goodsItem, itemOpts(R.factory.goodsItem), { kind: 'item' }))}</div>
     <h3>Influence and intrigue</h3><div class="fgrid">${n('Buy Influence for', 'rules.influenceBuy')}${n('Sell Influence for', 'rules.influenceSell')}${n('Counter-Intrigue share (0–1)', 'rules.counterRatio')}${n('Base points every turn', 'rules.poolBase')}${n('Points per territory held', 'rules.poolPerTerritory')}<div>${fCb('sc', 'rules.poolUseIndex', R.poolUseIndex !== false, 'Plus 1 per index level')}</div>${n('Active agents allowed', 'rules.maxAgents')}</div>
     <h3>Military</h3><div class="fgrid">${n('Steps per unit level', 'rules.stepsPerLevel')}${lab('Round levels', fSel('sc', 'rules.levelRounding', R.levelRounding, opt('down', 'down (10 steps = II)', R.levelRounding) + opt('up', 'up (7 steps = II)', R.levelRounding)))}${n('HQ commands (level I)', 'rules.hqBase')}${n('+ units per HQ level', 'rules.hqPerLevel')}${n('Base training slots', 'rules.trainBase')}${n('+ slots per base level', 'rules.trainPerLevel')}${n('+ slots per branch index', 'rules.trainPerIndex')}${n('New unit steps (0 = branch index)', 'rules.newUnitSteps')}</div>
     <h3>Market</h3><div class="fgrid">${n('Sensitivity (0.3 = 30%)', 'rules.market.sensitivity')}${n('Largest move per turn (0.35 = 35%)', 'rules.market.maxStep')}${n('Drift back to base when idle', 'rules.market.reversion')}${n('Round prices to', 'rules.market.roundTo')}${n('Sellers get (1 = full price)', 'rules.market.sellRatio')}</div>`;
   if (tab === 'items') body = `<p class="hint">Price is this turn’s price. Floor and ceiling cap where the market can push it; depth is how many units it takes to move the price noticeably; frozen items never move. Recipes use names, like “1 iron, 1 aluminum”.</p>
     ${rows('sc', 'items', sc.items, [
-      { h: 'Name', f: (r, p) => fIn('sc', p + '.name', r.name) },
+      { h: 'Name', f: (r, p) => fIn('sc', p + '.name', r.name, { names: 'item:' + r.id }) },
       { h: 'Group', f: (r, p) => fIn('sc', p + '.group', r.group, { w: '100px' }) },
       { h: 'Kind', f: (r, p) => fSel('sc', p + '.kind', r.kind, ['resource', 'good', 'equipment'].map(v => opt(v, v, r.kind)).join('')) },
       { h: 'Price', num: 1, f: (r, p) => fNum('sc', p + '.price', r.price, { w: '70px' }) },
@@ -757,29 +859,29 @@ function scenarioPage() {
       { h: 'Recipe', f: (r, p) => fIn('sc', p + '.recipe', r.recipe, { w: '130px' }) },
       { h: 'Frozen', f: (r, p) => fCb('sc', p + '.locked', r.locked, '') },
     ], { add: 'Add item', tpl: 'item' })}`;
-  if (tab === 'indices') body = `${rows('sc', 'indices', sc.indices, [{ h: 'Index', f: (r, p) => fIn('sc', p + '.name', r.name) }, { h: 'Raise cost × new level', num: 1, f: (r, p) => fNum('sc', p + '.cost', r.cost) }, { h: 'What it does', f: (r, p) => fIn('sc', p + '.note', r.note) }], { add: 'Add index', tpl: 'index' })}
-    <h3>Military branches</h3>${rows('sc', 'branches', sc.branches, [{ h: 'Branch', f: (r, p) => fIn('sc', p + '.name', r.name) }, { h: 'Training index', f: (r, p) => fSel('sc', p + '.index', r.index, indexOpts(r.index)) }], { add: 'Add branch', tpl: 'branch' })}`;
+  if (tab === 'indices') body = `${rows('sc', 'indices', sc.indices, [{ h: 'Index', f: (r, p) => fIn('sc', p + '.name', r.name, { names: 'index:' + r.id }) }, { h: 'Raise cost × new level', num: 1, f: (r, p) => fNum('sc', p + '.cost', r.cost) }, { h: 'What it does', f: (r, p) => fIn('sc', p + '.note', r.note) }], { add: 'Add index', tpl: 'index' })}
+    <h3>Military branches</h3>${rows('sc', 'branches', sc.branches, [{ h: 'Branch', f: (r, p) => fIn('sc', p + '.name', r.name, { names: 'branch:' + r.id }) }, { h: 'Training index', f: (r, p) => fSel('sc', p + '.index', r.index, indexOpts(r.index), { kind: 'index' }) }], { add: 'Add branch', tpl: 'branch' })}`;
   if (tab === 'assets') body = `<p class="hint">Production is level × index. Money is the amount × level × index. “Chosen per site” lets each asset pick its resource, boosted index or branch.</p>
     ${rows('sc', 'assetTypes', sc.assetTypes, [
-      { h: 'Asset', f: (r, p) => fIn('sc', p + '.name', r.name) },
+      { h: 'Asset', f: (r, p) => fIn('sc', p + '.name', r.name, { names: 'atype:' + r.id }) },
       { h: 'Cost', num: 1, f: (r, p) => fNum('sc', p + '.cost', r.cost, { w: '70px' }) },
-      { h: 'Produces', f: (r, p) => fSel('sc', p + '.produce', r.produce, opt('', '—', r.produce) + opt('*', 'chosen per site', r.produce) + scen().items.filter(i => i.kind === 'resource' || i.kind === 'good').map(i => opt(i.id, i.name, r.produce)).join('')) },
-      { h: 'by index', f: (r, p) => fSel('sc', p + '.by', r.by, indexOpts(r.by, '—')) },
+      { h: 'Produces', f: (r, p) => fSel('sc', p + '.produce', r.produce, opt('', '—', r.produce) + opt('*', 'chosen per site', r.produce) + scen().items.filter(i => i.kind === 'resource' || i.kind === 'good').map(i => opt(i.id, i.name, r.produce)).join(''), { kind: 'item' }) },
+      { h: 'by index', f: (r, p) => fSel('sc', p + '.by', r.by, indexOpts(r.by, '—'), { kind: 'index' }) },
       { h: 'Money', num: 1, f: (r, p) => fNum('sc', p + '.money', r.money || 0, { w: '64px' }) },
-      { h: 'by index', f: (r, p) => fSel('sc', p + '.moneyBy', r.moneyBy, indexOpts(r.moneyBy, '—')) },
+      { h: 'by index', f: (r, p) => fSel('sc', p + '.moneyBy', r.moneyBy, indexOpts(r.moneyBy, '—'), { kind: 'index' }) },
       { h: 'Flat $', num: 1, f: (r, p) => fNum('sc', p + '.flat.money', r.flat?.money || 0, { w: '64px' }) },
       { h: 'Inf', num: 1, f: (r, p) => fNum('sc', p + '.flat.influence', r.flat?.influence || 0, { w: '50px' }) },
       { h: 'Int', num: 1, f: (r, p) => fNum('sc', p + '.flat.intrigue', r.flat?.intrigue || 0, { w: '50px' }) },
-      { h: 'Boosts', f: (r, p) => fSel('sc', p + '.boost', r.boost, opt('', '—', r.boost) + opt('*', 'chosen per site', r.boost) + scen().indices.map(x => opt(x.id, x.name, r.boost)).join('')) },
+      { h: 'Boosts', f: (r, p) => fSel('sc', p + '.boost', r.boost, opt('', '—', r.boost) + opt('*', 'chosen per site', r.boost) + scen().indices.map(x => opt(x.id, x.name, r.boost)).join(''), { kind: 'index' }) },
       { h: 'Needs', f: (r, p) => fIn('sc', p + '.needs', r.needs, { w: '90px', ph: 'coal, oil' }) },
       { h: 'Factory', f: (r, p) => fCb('sc', p + '.factory', r.factory, '') },
-      { h: 'Trains', f: (r, p) => fSel('sc', p + '.train', r.train, opt('', '—', r.train) + opt('*', 'chosen per site', r.train) + branchOpts(r.train)) },
-      { h: 'Upgrades into', f: (r, p) => fSel('sc', p + '.next', r.next, opt('', 'next level', r.next) + scen().assetTypes.map(t => opt(t.id, t.name, r.next)).join('')) },
+      { h: 'Trains', f: (r, p) => fSel('sc', p + '.train', r.train, opt('', '—', r.train) + opt('*', 'chosen per site', r.train) + branchOpts(r.train), { kind: 'branch' }) },
+      { h: 'Upgrades into', f: (r, p) => fSel('sc', p + '.next', r.next, opt('', 'next level', r.next) + scen().assetTypes.map(t => opt(t.id, t.name, r.next)).join(''), { kind: 'atype' }) },
       { h: 'Military', f: (r, p) => fCb('sc', p + '.military', r.military, '') },
       { h: 'Note', f: (r, p) => fIn('sc', p + '.note', r.note) },
     ], { add: 'Add asset type', tpl: 'atype' })}`;
   if (tab === 'units') body = `<p class="hint">Attack and defense are free text, so “2”, “2/1” (ground/air) and “5S 3A 1G” (sea, air, ground) all work. Points are for building nations by point-buy. Equipment is used up when a unit is raised.</p>`
-    + rows('sc', 'unitTypes', sc.unitTypes, [{ h: 'Unit type', f: (r, p) => fIn('sc', p + '.name', r.name) }, { h: 'Branch', f: (r, p) => fSel('sc', p + '.branch', r.branch, branchOpts(r.branch)) }, { h: 'Role', f: (r, p) => fSel('sc', p + '.role', r.role, ['tactical', 'support', 'ship'].map(v => opt(v, v, r.role)).join('')) },
+    + rows('sc', 'unitTypes', sc.unitTypes, [{ h: 'Unit type', f: (r, p) => fIn('sc', p + '.name', r.name) }, { h: 'Branch', f: (r, p) => fSel('sc', p + '.branch', r.branch, branchOpts(r.branch), { kind: 'branch' }) }, { h: 'Role', f: (r, p) => fSel('sc', p + '.role', r.role, ['tactical', 'support', 'ship'].map(v => opt(v, v, r.role)).join('')) },
       { h: 'Points', num: 1, f: (r, p) => fNum('sc', p + '.pts', r.pts || 0, { w: '56px' }) }, { h: 'Attack', f: (r, p) => fIn('sc', p + '.atk', r.atk, { w: '80px' }) }, { h: 'Defense', f: (r, p) => fIn('sc', p + '.def', r.def, { w: '60px' }) },
       { h: 'Special rules', f: (r, p) => fIn('sc', p + '.tags', r.tags) }, { h: 'Equipment', f: (r, p) => fIn('sc', p + '.equip', r.equip, { ph: '1 infantry weapons, 1 apc' }) }], { add: 'Add unit type', tpl: 'utype' });
   if (tab === 'house') body = `<p class="hint">Shown to every player under World. Special rules, setting notes, the turn calendar.</p>${mdbox('sc', 'houseRules', sc.houseRules, { rows: 16 })}`;
@@ -864,7 +966,7 @@ async function loadArchive() {
   const n = S.sel.arch; if (!n || n < 1) { S.cur = null; return; }
   const fid = isGM() ? S.sel.archFac : S.D.me.faction;
   const r = await api('archive.get', { turn: n, fid });
-  S.cur = r.sheet ? { sheet: r.sheet, fid, turn: n, label: r.label, mode: 'archive', ro: true, report: r.report } : null;
+  S.cur = r.sheet ? { sheet: r.sheet, fid, turn: n, label: r.label, mode: 'archive', ro: true, report: r.report, news: r.news, snap: r.snap } : null;
 }
 
 // ---------- rendering ----------
@@ -875,7 +977,7 @@ function render() {
   if (key) { const el = document.querySelector(`[data-b="${CSS.escape(key)}"]`); if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(s0, s1); } catch {} } }
   if (open) $('#ledger')?.classList.add('open');
   window.scrollTo(0, y);
-  recalc(); setSave();
+  recalc(); setSave(); advPreview();
 }
 let toastT;
 function toast(msg, err = false) {
@@ -918,11 +1020,20 @@ function pickImage(max) {
 // ---------- events ----------
 document.addEventListener('input', ev => {
   const el = ev.target;
+  if (el.dataset?.adv != null) return advPreview();
   if (!el.dataset?.b || el.type === 'checkbox' || el.tagName === 'SELECT') return;
   bind(el);
+  if (el.dataset.names) renameEverywhere(el.dataset.names, el.value);
 });
+// Typing a new name for an HQ, item, index, branch, asset type or nation updates every list that shows it.
+function renameEverywhere(key, value) {
+  const i = key.indexOf(':'), kind = key.slice(0, i), id = key.slice(i + 1), text = value.trim() || 'Unnamed';
+  for (const o of $$(`select[data-kind="${kind}"] option[value="${CSS.escape(id)}"]`)) o.textContent = text;
+  for (const n of $$(`[data-name-of="${CSS.escape(key)}"]`)) n.textContent = text;
+}
 document.addEventListener('change', async ev => {
   const el = ev.target;
+  if (el.dataset?.adv != null) return advPreview();
   if (el.dataset?.ov) {
     const id = el.dataset.ov, price = el.value === '' ? null : Number(el.value);
     await go(() => api('market.override', { item: id, price }));
@@ -1011,9 +1122,29 @@ const ACTIONS = {
   },
   async reopen() { if (!confirm('Reopen the turn so players can edit again? Reports you’ve written are kept; holdings are recalculated next time you process.')) return; if (await go(() => api('turn.reopen'), 'Turn reopened.')) await reload('dash'); },
   async release() {
+    await flushAll(); advPreview();
+    const when = S.D.game.date ? ` (${G.fmtDate(G.advanceDate(S.D.game.date, S.adv))})` : '';
+    if (!confirm(`Release Turn ${S.D.game.turn + 1}${when} to everyone?\n\nEvery nation gets its new sheet and report, the map changes apply, market prices move and the newspaper is published. This can’t be undone.`)) return;
+    if (await go(() => api('turn.release', { advance: S.adv }), 'Released. Everyone has their new turn.')) { S.adv = null; await reload('dash'); }
+  },
+  async pdfnow() {
     await flushAll();
-    if (!confirm(`Release Turn ${S.D.game.turn + 1} to everyone?\n\nEvery nation gets its new sheet and report, the map changes apply, market prices move and the newspaper is published. This can’t be undone.`)) return;
-    if (await go(() => api('turn.release'), 'Released. Everyone has their new turn.')) await reload('dash');
+    const c = S.cur, f = fac(c.fid), news = (await api('news.get', { turn: c.turn }).catch(() => ({}))).text;
+    await printDocs([{ ...c, news, report: c.report }], `${f?.name || 'Nation'} - Turn ${c.turn} - ${c.label}`);
+  },
+  async pdfturn() { const c = S.cur, f = fac(c.fid); await printDocs([c], `${f?.name || 'Nation'} - Turn ${c.turn} - ${c.label}`); },
+  async pdfall() {
+    const fid = S.cur.fid, f = fac(fid), last = S.D.game.turn - 1, docs = [];
+    toast(`Gathering ${last} turn${last === 1 ? '' : 's'}…`);
+    for (let n = 1; n <= last; n++) {
+      const r = await go(() => api('archive.get', { turn: n, fid })); if (!r) return;
+      if (r.sheet) docs.push({ sheet: r.sheet, fid, turn: n, label: r.label, mode: 'archive', report: r.report, news: r.news, snap: r.snap });
+    }
+    await printDocs(docs, `${f?.name || 'Nation'} - ${S.D.game.name} - ${last === 1 ? 'Turn 1' : `Turns 1-${last}`}`);
+  },
+  async fixdate() {
+    const date = { m: Number($('#fixmonth').value), y: Number($('#fixyear').value), w: Number($('#fixweek').value) };
+    if (await go(() => api('calendar.set', { date }), `This turn is now ${G.fmtDate(date)}.`)) await reload('dash');
   },
   async unlock(el) { if (await go(() => api('sheet.unlock', { fid: el.dataset.v }), 'Unlocked: they can edit again.')) await reload('dash'); },
   async recompute() { if (!confirm('Replace these holdings with a fresh calculation from their sheet? Your edits here are lost (the report is kept).')) return; const r = await go(() => api('proc.save', { fid: S.sel.proc, recompute: true })); if (r) { S.st = r.proc.state; S.cur.proc = r.proc; render(); } },
