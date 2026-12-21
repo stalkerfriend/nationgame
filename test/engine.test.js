@@ -197,3 +197,28 @@ test('calendar: the GM advances by weeks, months or years', () => {
   assert.equal(G.turnLabel(scen, 3, cal), 'Week 3, February 1971');   // default step is one month
   scen.start = ''; assert.equal(G.turnLabel(scen, 4), 'Turn 4');
 });
+
+test('agreements: due turns, both sides of the ledger, IOUs, shortfalls', () => {
+  const scen = G.defaultScenario();
+  const agr = (o) => ({ id: 'a1', title: 'Oil for cash', parties: ['mei', 'lashan'], status: 'active', schedule: 'every', turns: 3, startTurn: 2, settled: {}, ...o });
+  const terms = [{ id: 't1', from: 'mei', to: 'lashan', item: 'oil', qty: 4 }, { id: 't2', from: 'lashan', to: 'mei', item: '', amount: 1000, later: true, when: 'when the war ends' }];
+  const names = { mei: 'Mei', lashan: 'Lashan' };
+  const a = agr({ terms });
+  assert.equal(G.dueTransfers([a], 'mei', 1, names).length, 0);          // not started
+  assert.equal(G.dueTransfers([a], 'mei', 2, names).length, 1);          // oil goes out; the IOU isn't due
+  assert.equal(G.dueTransfers([a], 'mei', 4, names).length, 1);
+  assert.equal(G.dueTransfers([a], 'mei', 5, names).length, 0);          // 3 turns: 2, 3, 4
+  a.settled.t2 = 6;                                                        // Lashan pays up in turn 6
+  const t6 = G.dueTransfers([a], 'lashan', 6, names);
+  assert.deepEqual(t6.map(t => [t.dir, t.amount, t.party]), [['out', 1000, 'Mei']]);
+  assert.equal(G.agreementState(a, 7), 'completed');
+  const cancelled = { ...agr({ terms }), status: 'cancelled', endTurn: 3 };
+  assert.equal(G.dueTransfers([cancelled], 'lashan', 3, names).length, 1);
+  assert.equal(G.dueTransfers([cancelled], 'lashan', 4, names).length, 0);
+  // both ledgers move; a shortfall is flagged on the giver
+  const giver = G.computeSheet(scen, { ...G.emptyState(scen), items: { oil: 1 } }, G.emptyDraft(), { transfers: G.dueTransfers([a], 'mei', 2, names) });
+  assert.equal(giver.agreed[0].short, 3);
+  assert.match(giver.warnings.map(w => w.msg).join(), /owes Lashan 4 Oil but only 1/);
+  const taker = G.computeSheet(scen, G.emptyState(scen), G.emptyDraft(), { transfers: G.dueTransfers([a], 'lashan', 2, names) });
+  assert.equal(taker.end.items.oil, 4);
+});

@@ -8,6 +8,9 @@ A play-by-web home for Nation Game campaigns: turn sheets that do their own arit
 - **The GM** gets a dashboard for each phase: set up the world, watch sheets come in, close the turn, read each sheet, write each nation's report, adjust holdings (sabotage, losses, captures), update the map and newspaper, check next turn's prices, then **release every turn at once**.
 - **The market** moves each turn on imbalance, not volume: price pressure = (bought − sold) ÷ (bought + sold + depth), scaled by a sensitivity, capped per turn, kept between a GM-set floor and ceiling. The GM previews every new price and can override or freeze any item.
 - **Everything comes from the scenario**: items and prices, indices and their costs, asset types, unit types with points and combat stats, and the rule numbers (tax rate, city multiplier, disruptions, food, influence bandwidth, steps per level, HQ capacity, training slots…). It starts from the October 1973 market sheet; change anything.
+- **Diplomacy**: nations propose agreements to each other: goods and money in either direction, once or every turn, secret or public, with deferred IOUs (“paid when the war ends”) settled later with one click. Accepted agreements appear on both turn sheets automatically; if the giver can’t deliver, the receiver only gets what arrived. Proposals to NPC nations go to the GM, and public treaties show in the World tab.
+- **The GM can view the game as any nation**, read-only, to see exactly what its players see.
+- **PDF copies**: save any turn, every turn, or the current sheet as a clean printable document.
 - Also: NPC nations, territories with disruptions and influence, a GM desk thread per nation, a newspaper per turn, opening reports, images in reports and narratives, flags, an archive of every past sheet and report, deadlines, and a full backup download.
 
 ## Putting it online
@@ -48,7 +51,7 @@ It runs on Cloudflare Workers with one Durable Object per game. Fonts (Barlow Se
 
 ## What's next
 
-- **Diplomacy**: agreements between players (one-off, recurring, deferred payment, joint ventures), applied automatically to both sheets each turn, and a council with numbered proposals, votes with comments, and public tallies.
+- **The council**: sessions of numbered proposals, votes with comments, and public tallies.
 - **GM workbench**: an automatic task list from each sheet's operations, intrigue vs. counter-intrigue checks, a combat dice roller using unit stats, and a disaster builder.
 - **The map**: upload the map image, trace territory borders, flags and color tints that follow control, public and hidden layers, HQ counters and movement orders, fog of war.
 - **Nation builder**: point-buy starting forces, indices and assets for the GM to approve.

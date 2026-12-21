@@ -120,6 +120,7 @@ const ROOTS = {
   st: { obj: () => S.st, key: () => 'st:' + S.stFid, saver: () => { const fid = S.stFid, state = S.st; return () => api('state.save', { fid, state }); } },
   pf: { after: () => Object.assign(fac(S.pf.id) || {}, S.pf), obj: () => S.pf, key: () => 'pf:' + S.pf.id, saver: () => { const p = S.pf; return async () => { await api('faction.profile', { fid: p.id, profile: p }); Object.assign(fac(p.id), p); }; } },
   tx: { obj: () => S.tx, key: p => 'tx:' + top(p) + ':' + (S.sel.proc || '') + (S.sel.fac || '') + (S.sel.newsTurn || ''), saver: p => TX[top(p)]() },
+  na: { local: true, obj: () => (S.na ||= newAgr()), key: () => 'na', saver: () => () => {} },
   dl: { obj: () => S.dl, key: () => 'dl', saver: () => { const dl = S.dl; return async () => { await api('game.save', { deadlines: dl }); S.D.game.deadlines = G.clone(dl); }; } },
 };
 const TX = {
@@ -175,17 +176,23 @@ function bind(el) {
   else if (t === 'n?') v = el.value === '' ? '' : Number(el.value);
   else if (t === 'lines') v = el.value.split('\n').map(s => s.trim()).filter(Boolean);
   else if (el.tagName === 'SELECT' && el.dataset.b === 'sc:startWeek') v = Number(el.value);
+  else if (el.tagName === 'SELECT' && /^na:terms\.\d+\.later$/.test(el.dataset.b)) v = el.value === 'later';
   else v = el.value;
   setPath(R.obj(), path, v);
   R.after?.();
-  schedule(R.key(path), R.saver(path));
+  if (!R.local) schedule(R.key(path), R.saver(path));
   if (root === 'd') recalc();
 }
 
 // ---------- the ledger ----------
 function compute() {
   const c = S.cur; if (!c?.sheet) return null;
-  return G.computeSheet(c.snap?.scenario || scen(), c.sheet.start, c.sheet.draft, { territories: c.snap?.territories || S.D.territories, fid: c.fid });
+  return G.computeSheet(c.snap?.scenario || scen(), c.sheet.start, c.sheet.draft, { territories: c.snap?.territories || S.D.territories, fid: c.fid, transfers: transfersFor(c) });
+}
+const names = () => Object.fromEntries(S.D.factions.map(f => [f.id, f.name]));
+function transfersFor(c) {
+  if (c.mode === 'archive') return c.snap?.transfers?.[c.fid] || [];
+  return G.dueTransfers(S.D.agreements || [], c.fid, c.turn, names());
 }
 function recalc() {
   if (!S.cur?.sheet) return;
@@ -198,6 +205,13 @@ function recalc() {
 const PHASE_SEC = { finance: 'finance', trade: 'trade', generation: 'gen', industry: 'industry', military: 'military', influence: 'influence', intrigue: 'intrigue', agents: 'agents' };
 const PHASE_NAME = { finance: 'Finance', trade: 'Trade', generation: 'Asset generation', industry: 'Industry', military: 'Military', influence: 'Influence', intrigue: 'Intrigue', agents: 'Agents' };
 const CALC = {
+  agreed() {
+    const A = S.cur.res.agreed || [], sc = scen();
+    if (!A.length) return '';
+    return `<h4>Agreements this turn</h4><p class="hint">From Diplomacy. They happen automatically, on both nations’ sheets, before your own trades.</p>
+      <div class="tbl-wrap"><table class="t"><thead><tr><th>Agreement</th><th>With</th><th>What</th><th class="num">Result</th></tr></thead><tbody>${A.map(t => `<tr><td>${e(t.title)}${t.later ? ' <span class="flagline">settling an IOU</span>' : ''}</td><td>${e(t.party)}</td><td>${t.dir === 'out' ? 'You give' : 'You receive'}</td>
+      <td class="num"><span class="${t.dir === 'out' ? 'neg' : 'pos'}">${t.item ? `${t.dir === 'out' ? '−' : '+'}${t.qty} ${e(G.itemName(sc, t.item))}` : G.signed(t.dir === 'out' ? -t.amount : t.amount, sc.currency)}</span>${t.short ? `<div class="neg small">${t.item ? `${t.short} short` : `${money(t.short, sc.currency)} short`}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  },
   ledger() {
     const r = S.cur.res, sc = scen(), cur = sc.currency || '$';
     const cols = [['start', 'Start'], ['finance', 'Fin.'], ['trade', 'Trade'], ['generation', 'Stock'], ['industry', 'Ind.'], ['military', 'Mil.'], ['end', 'End']];
@@ -348,7 +362,8 @@ function sheetBody() {
     : r.with === 'player' ? fSel('d', p + '.who', r.who, opt('', 'Pick a nation', r.who) + others.map(f => opt(f.name, f.name, r.who)).join(''))
     : fIn('d', p + '.who', r.who, { ph: 'Who? e.g. PRPC' });
   const trade = sec(2, 'trade', 'Trade', `
-    <p class="hint">Trade uses only what you hold after Finance. Market prices are this turn’s; buying Tricky or Hard items needs the GM to confirm a supplier.</p>
+    <div data-calc="agreed"></div>
+    <p class="hint">Trade uses only what you hold after Finance. Market prices are this turn’s; buying Tricky or Hard items needs the GM to confirm a supplier. Trading with another nation? Make an agreement under Diplomacy so it shows on both sheets.</p>
     ${rows('d', 'trade', d.trade, [
       { h: 'With', f: (r, p) => fSel('d', p + '.with', r.with, opt('market', 'Market', r.with) + opt('player', 'Another nation', r.with) + opt('npc', 'NPC / other', r.with), { r: 1 }) },
       { h: 'Party', f: partyCell },
@@ -481,7 +496,7 @@ function assetDoes(a) {
 function dossier(c) {
   const sc = c.snap?.scenario || scen(), s = c.sheet, st = s.start, f = fac(c.fid) || { name: '?' };
   const d = { ...G.emptyDraft(), ...s.draft }; d.mil = { hq: {}, u: {}, hqt: {}, raise: [], ...(d.mil || {}) };
-  const r = G.computeSheet(sc, st, d, { territories: c.snap?.territories || S.D.territories, fid: c.fid });
+  const r = G.computeSheet(sc, st, d, { territories: c.snap?.territories || S.D.territories, fid: c.fid, transfers: transfersFor(c) });
   const cur = sc.currency, M = v => money(v, cur), nm = k => G.itemName(sc, k);
   const part = (title, body) => body ? `<section class="d-sec"><h2>${e(title)}</h2>${body}</section>` : '';
   const tbl = (head, list, numCols = []) => list.length ? `<table class="d-t"><thead><tr>${head.map((h, i) => `<th class="${numCols.includes(i) ? 'n' : ''}">${e(h)}</th>`).join('')}</tr></thead><tbody>${list.map(row => `<tr>${row.map((x, i) => `<td class="${numCols.includes(i) ? 'n' : ''}">${x ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
@@ -494,8 +509,9 @@ function dossier(c) {
 
   const finance = tbl(['', '', 'Amount'], [['Carried over', '', M(r.finance.start)], ...r.finance.lines.map(l => [e(l.label), `<span class="d-note">${e(l.note || '')}</span>`, G.signed(l.amount, cur)]), ['<b>Available after Finance</b>', '', `<b>${M(r.finance.total)}</b>`]], [2]);
   const DIR = { sell: 'Sell', buy: 'Buy', send: 'Send', receive: 'Receive', pay: 'Pay', collect: 'Collect' };
-  const trade = tbl(['With', 'Action', 'Item', 'Qty', 'Result'], d.trade.map(t => { const x = r.trade.find(y => y.id === t.id) || {};
-    return [e(t.with === 'market' ? 'Market' : t.who || 'Another nation'), DIR[t.dir] || e(t.dir), ['pay', 'collect'].includes(t.dir) ? '' : e(nm(t.item)), ['pay', 'collect'].includes(t.dir) ? '' : num(t.qty), (x.cash ? G.signed(x.cash, cur) : '—') + (x.flags || []).map(fl => `<div class="d-note">${e(fl)}</div>`).join('') + flags(t.id)]; }), [3, 4]);
+  const trade = tbl(['With', 'Action', 'Item', 'Qty', 'Result'], [...(r.agreed || []).map(t => [`${e(t.party)} <span class="d-note">(agreement: ${e(t.title)})</span>`, t.dir === 'out' ? 'Give' : 'Receive', t.item ? e(nm(t.item)) : 'Money', t.item ? t.qty : '',
+      (t.item ? '' : G.signed(t.dir === 'out' ? -t.amount : t.amount, cur)) + (t.short ? `<div class="d-flag">${t.item ? t.short : M(t.short)} short</div>` : '')]), ...d.trade.map(t => { const x = r.trade.find(y => y.id === t.id) || {};
+    return [e(t.with === 'market' ? 'Market' : t.who || 'Another nation'), DIR[t.dir] || e(t.dir), ['pay', 'collect'].includes(t.dir) ? '' : e(nm(t.item)), ['pay', 'collect'].includes(t.dir) ? '' : num(t.qty), (x.cash ? G.signed(x.cash, cur) : '—') + (x.flags || []).map(fl => `<div class="d-note">${e(fl)}</div>`).join('') + flags(t.id)]; })], [3, 4]);
   const gen = tbl(['Source', '', 'Produced'], [...r.gen.map(g => [e(g.label), `<span class="d-note">${e(g.note || '')}</span>`, g.cash ? G.signed(g.cash, cur) : `+${g.qty} ${e(nm(g.item))}`]),
     ...r.make.map(m => { const o = d.make.find(x => x.id === m.id) || {}; return [`${e(assetName(o.asset))}: ${{ item: 'manufacture', goods: 'trade goods', domestic: 'domestic products' }[m.mode] || ''}`, `${m.qty} slot${m.qty === 1 ? '' : 's'}`, Object.entries(m.out).map(([k, q]) => `+${q} ${e(nm(k))}`).join(', ') || (m.cash ? G.signed(m.cash, cur) : '—')]; }),
     ...(r.food ? [['Feeding the people', `<span class="d-note">${r.food.need} needed</span>`, `−${r.food.need} ${e(nm(r.food.item))}`]] : [])], [2]);
@@ -589,8 +605,10 @@ function stateEditor() {
 
 // ---------- pages ----------
 const TABS = () => isGM()
-  ? [['dash', 'Dashboard'], ...(S.D.game.phase === 'processing' ? [['process', 'Process turn']] : []), ['factions', 'Factions and players'], ['world', 'Map and news'], ['market', 'Market'], ['scenario', 'Rules and scenario'], ['desk', 'Desk', Object.values(S.D.unread || {}).filter(Boolean).length || ''], ['archive', 'Archive']]
-  : [['sheet', 'Turn sheet'], ['nation', 'My nation'], ['world', 'World'], ['market', 'Market'], ['desk', 'GM desk'], ['archive', 'Archive']];
+  ? [['dash', 'Dashboard'], ...(S.D.game.phase === 'processing' ? [['process', 'Process turn']] : []), ['factions', 'Factions and players'], ['world', 'Map and news'], ['diplo', 'Diplomacy', awaiting().length || ''], ['market', 'Market'], ['scenario', 'Rules and scenario'], ['desk', 'Desk', Object.values(S.D.unread || {}).filter(Boolean).length || ''], ['archive', 'Archive']]
+  : [['sheet', 'Turn sheet'], ['nation', 'My nation'], ['world', 'World'], ['diplo', 'Diplomacy', awaiting().length || ''], ['market', 'Market'], ['desk', 'GM desk'], ['archive', 'Archive']];
+// Proposals waiting on this viewer: a player's own nation, or for the GM, any NPC nation.
+const awaiting = () => (S.D.agreements || []).filter(a => a.status === 'proposed' && (isGM() ? fac(a.pending)?.npc : a.pending === S.D.me.faction && !S.as));
 
 function header() {
   const D = S.D, g = D.game, gm = isGM(), f = gm ? null : fac(D.me.faction);
@@ -609,6 +627,7 @@ function view() {
     case 'nation': return nationPage();
     case 'world': return isGM() ? gmWorldPage() : worldPage();
     case 'market': return marketPage();
+    case 'diplo': return diploPage();
     case 'desk': return deskPage();
     case 'archive': return archivePage();
     case 'dash': return dashPage();
@@ -648,6 +667,7 @@ function worldPage() {
   return `<div class="paper narrow"><div class="row"><h1>The world</h1><span class="spacer"></span>${D.newsTurns.length ? `<label class="small">News from ${`<select data-nav="newsTurn">${D.newsTurns.map(t => opt(t.n, `Turn ${t.n}, ${t.label}`, nt)).join('')}</select>`}</label>` : ''}</div>
     ${S.news?.text ? `<div class="report"><h3>${e(S.news.label)}</h3><div class="prose">${G.md(S.news.text)}</div></div>` : '<p class="muted">No newspaper for this turn.</p>'}</div>
     <div class="paper narrow"><h2>Nations</h2>${facs || '<p class="muted">None yet.</p>'}</div>
+    ${(() => { const pub = (D.agreements || []).filter(a => a.vis === 'public' && ['active', 'cancelled'].includes(a.status)); return pub.length ? `<div class="paper narrow"><h2>Public treaties</h2>${pub.map(a => agrCard(a)).join('')}</div>` : ''; })()}
     <div class="paper narrow"><h2>Territories</h2>${terrTable(D.territories)}</div>
     <div class="paper narrow"><h2>Rules of this game</h2>${rulesSummary()}${sc.houseRules ? `<div class="prose">${G.md(sc.houseRules)}</div>` : ''}</div>`;
 }
@@ -779,7 +799,8 @@ function processPage() {
   const body = tab === 'sheet' ? sheetLayout(`<div class="paper" style="padding:10px 24px">${tabs}</div>`)
     : `<div class="paper" style="padding:10px 24px">${tabs}</div><div class="paper"><h2>Report to ${e(facName(fid))}</h2><p class="hint">Shown at the top of their Turn ${S.D.game.turn + 1} sheet. Results of operations, intrigue, battles, diplomacy. Images welcome.</p>${mdbox('tx', 'gmSide', S.tx.gmSide, { rows: 16 })}</div>
       <div class="paper"><div class="row"><h2>Holdings for Turn ${S.D.game.turn + 1}</h2><span class="spacer"></span><span id="savestate" class="savestate"></span><button class="btn q sm" data-a="recompute">Recompute from their sheet</button></div>
-      <p class="hint">Calculated from their sheet. Apply sabotage, losses, captures and other surprises here.${S.cur.proc?.edited ? ' <b>You’ve edited these.</b>' : ''}</p>${stateEditor()}</div>`;
+      <p class="hint">Calculated from their sheet. Apply sabotage, losses, captures and other surprises here.${S.cur.proc?.edited ? ' <b>You’ve edited these.</b>' : ''}</p>
+      ${S.cur.proc?.notes?.length ? `<div class="gm-only"><span class="gml">Agreements that came up short</span>${S.cur.proc.notes.map(n => `<p class="small">${e(n)}</p>`).join('')}</div>` : ''}${stateEditor()}</div>`;
   return `<div class="split">${side}<div>${body}</div></div>`;
 }
 
@@ -911,6 +932,7 @@ const TPL = {
   inf: () => ({ id: rid('n'), name: '', target: '', points: 1, agent: '', text: '' }),
   intr: () => ({ id: rid('x'), name: '', target: '', points: 1, counter: false, agent: '', text: '' }),
   press: () => ({ id: rid('p'), title: '', text: '' }),
+  term: () => ({ id: rid('t'), give: 'us', what: 'money', n: 0, later: false, when: '' }),
   sincome: () => ({ id: rid('i'), label: '', amount: 0, note: '' }),
   char: () => ({ id: rid('c'), name: '', text: '', money: 0, influence: 0, intrigue: 0 }),
   asset: () => ({ id: rid('a'), type: 'mine', name: '', territory: '', level: 1, status: 'ok', item: '', target: '', extraSlots: 0 }),
@@ -976,6 +998,88 @@ async function loadArchive() {
   const fid = isGM() ? S.sel.archFac : S.D.me.faction;
   const r = await api('archive.get', { turn: n, fid });
   S.cur = r.sheet ? { sheet: r.sheet, fid, turn: n, label: r.label, mode: 'archive', ro: true, report: r.report, news: r.news, snap: r.snap } : null;
+}
+
+// ---------- diplomacy ----------
+function agrTerms(a) {
+  const sc = scen(), turn = S.D.game.turn;
+  return `<ul class="terms">${a.terms.map(t => `<li><b>${e(facName(t.from))}</b> gives <b>${e(facName(t.to))}</b> ${t.item ? `${t.qty} ${e(G.itemName(sc, t.item))}` : money(t.amount, sc.currency)}${t.later
+    ? ` <span class="flagline">later${t.when ? `: ${e(t.when)}` : ''}${a.settled?.[t.id] ? (a.settled[t.id] === turn && S.D.game.phase === 'open' ? ` (being settled this turn)` : ` (settled in Turn ${a.settled[t.id]})`) : ' (outstanding)'}</span>` : ''}</li>`).join('')}</ul>`;
+}
+function agrSchedule(a) {
+  const regular = a.terms.some(t => !t.later);
+  if (!regular) return 'Deferred terms only';
+  if (a.schedule === 'once') return a.startTurn ? `Once, in Turn ${a.startTurn}` : 'Once, in the turn it’s accepted';
+  const until = num(a.turns) ? `, for ${a.turns} turn${num(a.turns) === 1 ? '' : 's'}${a.startTurn ? ` (through Turn ${a.startTurn + num(a.turns) - 1})` : ''}` : ' until cancelled';
+  return `Every turn${a.startTurn ? ` from Turn ${a.startTurn}` : ''}${until}`;
+}
+function agrStatus(a) {
+  const st = G.agreementState(a, S.D.game.turn);
+  return { proposed: `Waiting on ${facName(a.pending)}`, active: 'In force', completed: 'Completed', cancelled: `Cancelled${a.startTurn <= a.endTurn ? `, last applied in Turn ${a.endTurn}` : ''}`,
+    declined: 'Declined', withdrawn: 'Withdrawn', void: 'Voided by the GM' }[st] || st;
+}
+function agrCard(a, actions = '') {
+  const f1 = fac(a.parties[0]), f2 = fac(a.parties[1]), st = G.agreementState(a, S.D.game.turn);
+  return `<div class="blk agr agr-${st}"><div class="row">${flagImg(f1)}${flagImg(f2)}<b>${e(a.title)}</b><span class="spacer"></span><span class="state">${e(agrStatus(a))}</span></div>
+    ${agrTerms(a)}<p class="small muted">${e(agrSchedule(a))}. ${a.vis === 'public' ? 'Public: everyone can see this treaty.' : 'Secret: only these two nations and the GM know of it.'}</p>
+    ${a.text ? `<details><summary class="small">Treaty text</summary><div class="prose">${G.md(a.text)}</div></details>` : ''}
+    ${a.history?.length ? `<details><summary class="small">History (${a.history.length})</summary><ul class="small">${a.history.map(h => `<li>${when(h.at)}: ${e(h.text)}</li>`).join('')}</ul></details>` : ''}
+    ${actions ? `<div class="row" style="margin-top:6px">${actions}</div>` : ''}</div>`;
+}
+const btn = (label, a, id, extra = '', cls = 'btn q sm') => `<button class="${cls}" data-a="${a}" data-v="${e(id)}"${extra}>${e(label)}</button>`;
+
+function diploPage() {
+  const gm = isGM(), me = S.D.me.faction, A = S.D.agreements || [], open = S.D.game.phase === 'open', turn = S.D.game.turn;
+  const live = a => ['active', 'cancelled'].includes(a.status) && G.agreementState(a, turn) !== 'completed';
+  const iouBtns = a => a.terms.filter(t => t.later && (gm || t.from === me) && ['active', 'cancelled'].includes(a.status) && open && !S.as).map(t =>
+    !a.settled?.[t.id] ? btn(`Settle: ${facName(t.from)} pays ${t.item ? `${t.qty} ${G.itemName(scen(), t.item)}` : money(t.amount, scen().currency)} this turn`, 'agrsettle', a.id, ` data-t="${t.id}"`)
+      : a.settled[t.id] === turn ? btn('Undo this turn’s settlement', 'agrunsettle', a.id, ` data-t="${t.id}"`) : '').join('');
+  const sections = [];
+  if (gm) {
+    sections.push(['Waiting on an NPC nation (you answer for them)', A.filter(a => a.status === 'proposed' && fac(a.pending)?.npc), a => btn(`Accept for ${facName(a.pending)}`, 'agraccept', a.id, '', 'btn sm') + btn('Decline', 'agrdecline', a.id)]);
+    sections.push(['Proposed between players', A.filter(a => a.status === 'proposed' && !fac(a.pending)?.npc), a => btn('Void', 'agrvoid', a.id)]);
+    sections.push(['In force', A.filter(live), a => iouBtns(a) + (a.status === 'active' ? btn('Cancel', 'agrcancel', a.id) : '') + btn('Void', 'agrvoid', a.id)]);
+  } else {
+    sections.push(['Needs your answer', A.filter(a => a.status === 'proposed' && a.pending === me), a => S.as ? '' : btn('Accept', 'agraccept', a.id, '', 'btn sm') + btn('Decline', 'agrdecline', a.id)]);
+    sections.push(['Waiting on them', A.filter(a => a.status === 'proposed' && a.proposer === me), a => S.as ? '' : btn('Withdraw', 'agrwithdraw', a.id)]);
+    sections.push(['In force', A.filter(a => live(a) && a.parties.includes(me)), a => S.as ? '' : iouBtns(a) + (a.status === 'active' ? btn('Cancel this agreement', 'agrcancel', a.id) : '')]);
+  }
+  const past = A.filter(a => !live(a) && a.status !== 'proposed' && (gm || a.parties.includes(me)));
+  const body = sections.map(([title, list, acts]) => `<h2>${e(title)}</h2>${list.length ? list.map(a => agrCard(a, acts(a))).join('') : '<p class="muted small">None.</p>'}`).join('');
+  return `<div class="narrow"><div class="paper"><h1>Diplomacy</h1>
+    <p class="hint">${gm ? 'Every agreement in the game. Proposals to NPC nations wait for you to answer on their behalf.' : 'Agreements with other nations. Once both sides accept, the terms appear on both turn sheets automatically, every turn they apply.'}</p>${body}
+    ${past.length ? `<details><summary>Earlier agreements (${past.length})</summary>${past.map(a => agrCard(a)).join('')}</details>` : ''}</div>
+    ${S.as ? '' : `<div class="paper">${agrForm()}</div>`}</div>`;
+}
+function agrForm() {
+  const gm = isGM(), na = S.na ||= newAgr(), me = gm ? na.from : S.D.me.faction, sc = scen();
+  const others = S.D.factions.filter(f => f.id !== me);
+  const whoOpts = cur => opt('us', gm ? (na.from ? `${facName(na.from)} gives` : 'First nation gives') : 'We give', cur) + opt('them', na.with ? `${facName(na.with)} gives` : gm ? 'Second nation gives' : 'They give', cur);
+  const whatOpts = cur => opt('money', `Money (${sc.currency})`, cur) + itemOpts(cur === 'money' ? '' : cur, () => true, '—').replace(/^<option value=""[^>]*>[^<]*<\/option>/, '');
+  return `<h2>${gm ? 'Create an agreement' : 'Propose an agreement'}</h2>
+    <p class="hint">${gm ? 'Between any two nations. Put it in force straight away, or send it as a proposal for the other side to answer.' : 'The other nation answers in their Diplomacy tab. Agreements with NPC nations are answered by the GM.'}</p>
+    <div class="fgrid wide">${lab('Title', fIn('na', 'title', na.title, { ph: 'e.g. Bordeaux Arms Accord' }))}
+      ${gm ? lab('First nation', fSel('na', 'from', na.from, opt('', 'Pick a nation', na.from) + S.D.factions.map(f => opt(f.id, f.name + (f.npc ? ' (NPC)' : ''), na.from)).join(''), { r: 1 })) : ''}
+      ${lab(gm ? 'Second nation' : 'With', fSel('na', 'with', na.with, opt('', 'Pick a nation', na.with) + others.map(f => opt(f.id, f.name + (f.npc ? ' (NPC)' : ''), na.with)).join(''), { r: 1 }))}</div>
+    <h4>Terms</h4>${rows('na', 'terms', na.terms, [
+      { h: 'Who', f: (r, p) => fSel('na', p + '.give', r.give, whoOpts(r.give), { r: 1 }) },
+      { h: 'What', f: (r, p) => fSel('na', p + '.what', r.what, whatOpts(r.what), { r: 1 }) },
+      { h: 'Amount', num: 1, f: (r, p) => fNum('na', p + '.n', r.n) },
+      { h: 'When', f: (r, p) => fSel('na', p + '.later', r.later ? 'later' : 'now', opt('now', 'Each time it applies', r.later ? 'later' : 'now') + opt('later', 'Later (an IOU)', r.later ? 'later' : 'now'), { r: 1 }) },
+      { h: 'Condition', f: (r, p) => r.later ? fIn('na', p + '.when', r.when, { ph: 'e.g. when the war ends' }) : '<span class="muted small">—</span>' },
+    ], { add: 'Add a term', tpl: 'term' })}
+    <div class="fgrid">${lab('How often', fSel('na', 'schedule', na.schedule, opt('once', 'Once', na.schedule) + opt('every', 'Every turn', na.schedule), { r: 1 }))}
+      ${na.schedule === 'every' ? lab('For how many turns', fNum('na', 'turns', na.turns, { blank: 1, ph: 'until cancelled' })) : ''}
+      ${lab('Who can see it', fSel('na', 'vis', na.vis, opt('secret', 'Secret: just us and the GM', na.vis) + opt('public', 'Public treaty', na.vis)))}
+      ${gm ? `<div>${fCb('na', 'activate', na.activate, 'Put it in force now')}</div>` : ''}</div>
+    ${mdbox('na', 'text', na.text, { rows: 5, label: 'Treaty text (optional): the fine print, the flowery preamble, the secret protocol' })}
+    <div class="row" style="margin-top:10px"><button class="btn" data-a="agrpropose">${gm ? (na.activate ? 'Create agreement' : 'Send proposal') : 'Send proposal'}</button></div>`;
+}
+const newAgr = () => ({ title: '', from: '', with: '', schedule: 'once', turns: '', vis: 'secret', text: '', activate: true, terms: [TPL.term()] });
+
+async function agrAct(op, args, msg) {
+  if (!(await go(() => api(op, args), msg))) return;
+  S.D = await api('load'); render();
 }
 
 // ---------- the GM viewing as a nation ----------
@@ -1096,12 +1200,12 @@ const ACTIONS = {
     let list = path ? getPath(obj, path) : obj;
     if (!Array.isArray(list)) { list = []; setPath(obj, path, list); }
     list.push(TPL[el.dataset.tpl]());
-    schedule(R.key(path || '_'), R.saver(path || '_')); render();
+    if (!R.local) schedule(R.key(path || '_'), R.saver(path || '_')); render();
   },
   del(el) {
     const [root, path] = rootPath(el), R = ROOTS[root], obj = R.obj(), list = path ? getPath(obj, path) : obj;
     list.splice(Number(el.dataset.i), 1);
-    schedule(R.key(path || '_'), R.saver(path || '_')); render();
+    if (!R.local) schedule(R.key(path || '_'), R.saver(path || '_')); render();
   },
   pv(el) { S.pv[el.dataset.k] = !S.pv[el.dataset.k]; render(); },
   async img(el) {
@@ -1172,6 +1276,24 @@ const ACTIONS = {
     }
     await printDocs(docs, `${f?.name || 'Nation'} - ${S.D.game.name} - ${last === 1 ? 'Turn 1' : `Turns 1-${last}`}`);
   },
+  async agrpropose() {
+    const na = S.na, gm = isGM(), from = gm ? na.from : S.D.me.faction;
+    if (!from || !na.with) return toast(gm ? 'Pick both nations.' : 'Pick the nation this agreement is with.', true);
+    const terms = na.terms.map(t => ({ id: t.id, from: t.give === 'them' ? na.with : from, item: t.what === 'money' ? '' : t.what,
+      qty: t.what === 'money' ? 0 : num(t.n), amount: t.what === 'money' ? num(t.n) : 0, later: !!t.later, when: t.when }));
+    if (!terms.some(t => t.qty > 0 || t.amount > 0)) return toast('Give at least one term an amount.', true);
+    const r = await go(() => api('agr.propose', { agreement: { title: na.title, from, with: na.with, schedule: na.schedule, turns: na.turns, vis: na.vis, text: na.text, activate: gm && na.activate, terms } }));
+    if (!r) return;
+    S.na = null; S.D = await api('load'); render();
+    toast(r.status === 'active' ? 'Agreement created and in force.' : `Proposal sent to ${facName(na.with)}.`);
+  },
+  async agraccept(el) { await agrAct('agr.respond', { id: el.dataset.v, accept: true }, 'Accepted. It’s on both turn sheets from its first turn.'); },
+  async agrdecline(el) { if (confirm('Decline this proposal?')) await agrAct('agr.respond', { id: el.dataset.v, accept: false }, 'Declined.'); },
+  async agrwithdraw(el) { if (confirm('Withdraw this proposal?')) await agrAct('agr.withdraw', { id: el.dataset.v }, 'Withdrawn.'); },
+  async agrcancel(el) { if (confirm('Cancel this agreement? If it applies this turn, this turn is its last; it won’t apply after that.')) await agrAct('agr.cancel', { id: el.dataset.v }, 'Cancelled.'); },
+  async agrvoid(el) { if (confirm('Void this agreement? It stops applying to any open turn; processed turns keep what already happened.')) await agrAct('agr.void', { id: el.dataset.v }, 'Voided.'); },
+  async agrsettle(el) { await agrAct('agr.settle', { id: el.dataset.v, term: el.dataset.t }, 'Settled: it’s on both turn sheets this turn.'); },
+  async agrunsettle(el) { await agrAct('agr.settle', { id: el.dataset.v, term: el.dataset.t, undo: true }, 'Settlement taken back.'); },
   async viewas(el) { await viewAs(el.dataset.v); },
   async exitview() { await exitView(); },
   async fixdate() {
@@ -1215,7 +1337,7 @@ async function copy(text, msg) {
 // ---------- the front page ----------
 function homePage() {
   const mine = JSON.parse(localStorage.getItem('ng:games') || '[]');
-  return `<div class="home"><div><h1>Nation Game</h1><p class="lede">Turn sheets, trade and the ledger for your play-by-web campaign. The GM stays in charge; the site does the arithmetic.</p>
+  return `<div class="home"><div><h1>Nation Game</h1><p class="lede">Turn sheets, trade and the ledger for your play-by-web campaign.</p>
     ${mine.length ? `<h3>Your games on this device</h3>${mine.map(g => `<p><a href="/?g=${e(g.code)}">${e(g.name)}</a> <span class="muted">${e(g.role)}</span></p>`).join('')}` : '<p class="hint">Joining a game? Open the invite link your GM sent you.</p>'}</div>
     <div class="paper"><h2>Start a new game</h2><p class="hint">You’ll be its Game Master.</p>
     ${lab('Game name', '<input id="gname" placeholder="e.g. Nation Game III: The Long Winter">')}<br>${lab('Your name', '<input id="gmname" placeholder="As players will see it">')}

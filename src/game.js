@@ -78,6 +78,37 @@ export class Game extends DurableObject {
     return (await this.sheet(M.turn, fid))?.start || G.emptyState(M.scenario);
   }
   ctxFor(fid) { return { territories: this.M.territories, fid }; }
+  names() { return Object.fromEntries(this.M.factions.map(f => [f.id, f.name])); }
+  async agrs() { return (await this.get('agr')) || []; }
+  logAgr(a, text) { (a.history ||= []).push({ at: Date.now(), text }); if (a.history.length > 60) a.history = a.history.slice(-60); }
+  activate(a) {
+    const M = this.M;
+    a.status = 'active'; a.pending = ''; a.accepted = Date.now();
+    a.startTurn = M.phase === 'open' ? Math.max(1, M.turn) : M.turn + 1;   // during processing it starts with the next turn
+  }
+  // Every player nation's sheet for this turn, with agreements applied, and goods that never arrived taken back from the receiver.
+  async computeTurn(log = false) {
+    const M = this.M, n = M.turn, agrs = await this.agrs(), names = this.names(), res = {}, notes = {};
+    const tmap = Object.fromEntries(this.players().map(f => [f.id, G.dueTransfers(agrs, f.id, n, names)]));
+    for (const f of this.players()) {
+      const s = await this.sheet(n, f.id);
+      if (s) res[f.id] = { s, r: G.computeSheet(M.scenario, s.start, s.draft, { ...this.ctxFor(f.id), transfers: tmap[f.id] }) };
+    }
+    for (const [fid, { r }] of Object.entries(res)) for (const t of r.agreed || []) {
+      if (t.dir !== 'out' || !(t.short > 0)) continue;
+      const what = t.item ? `${t.short} ${G.itemName(M.scenario, t.item)}` : G.money(t.short, M.scenario.currency);
+      const recv = res[t.other];
+      if (recv) {
+        if (t.item) recv.r.end.items[t.item] = (recv.r.end.items[t.item] || 0) - t.short; else recv.r.end.money -= t.short;
+        (notes[t.other] ||= []).push(`${names[fid]} came up ${what} short on “${t.title}”, so that much was taken back out of these holdings.`);
+      }
+      (notes[fid] ||= []).push(`They came up ${what} short on “${t.title}” to ${names[t.other]}.`);
+      const a = agrs.find(x => x.id === t.agr);
+      if (a && log) this.logAgr(a, `Turn ${n}: ${names[fid]} came up ${what} short.`);
+    }
+    if (log) await this.put('agr', agrs);
+    return { res, notes, tmap };
+  }
   publicTerritory(t) { const { gm, ...o } = t; return o; }
   publicFaction(f) { const { gmNotes, ...o } = f; return o; }
   label(n) { return G.turnLabel(this.M.scenario, n, this.M.calendar); }
@@ -106,6 +137,8 @@ export class Game extends DurableObject {
       territories: gm ? M.territories : M.territories.map(t => this.publicTerritory(t)),
       status: await this.statusList(), newsTurns,
     };
+    const agrs = await this.agrs();
+    base.agreements = gm ? agrs : agrs.filter(a => a.parties.includes(me.faction) || (a.vis === 'public' && ['active', 'cancelled'].includes(a.status)));
     if (gm) {
       base.members = M.members;
       base.terrNext = M.terrNext;
@@ -340,17 +373,13 @@ export class Game extends DurableObject {
         gmOnly();
         if (M.phase !== 'open') fail('No open turn to process.');
         // keep this turn's prices, rules and map, so the archive and PDFs show the numbers as they were
-        await this.put('snap:' + M.turn, { scenario: M.scenario, territories: M.territories.map(t => this.publicTerritory(t)) });
-        const results = [];
-        for (const f of this.players()) {
-          const s = await this.sheet(M.turn, f.id);
-          if (!s) continue;
-          const r = G.computeSheet(M.scenario, s.start, s.draft, this.ctxFor(f.id));
-          results.push(r);
-          const k = `proc:${M.turn}:${f.id}`, old = (await this.get(k)) || {};
-          await this.put(k, { state: r.end, gmSide: old.gmSide || '', submitted: s.status === 'submitted', warnings: r.warnings.length, edited: false });
+        const { res, notes, tmap } = await this.computeTurn(true);
+        await this.put('snap:' + M.turn, { scenario: M.scenario, territories: M.territories.map(t => this.publicTerritory(t)), transfers: tmap });
+        for (const [fid, { s, r }] of Object.entries(res)) {
+          const k = `proc:${M.turn}:${fid}`, old = (await this.get(k)) || {};
+          await this.put(k, { state: r.end, gmSide: old.gmSide || '', submitted: s.status === 'submitted', warnings: r.warnings.length, edited: false, notes: notes[fid] || [] });
         }
-        const totals = G.marketTotals(results);
+        const totals = G.marketTotals(Object.values(res).map(x => x.r));
         M.proc = { totals, overrides: M.proc?.overrides || {}, at: Date.now() };
         M.terrNext = G.clone(M.territories);
         M.phase = 'processing';
@@ -368,8 +397,8 @@ export class Game extends DurableObject {
         const k = `proc:${M.turn}:${a.fid}`, p = (await this.get(k)) || fail('No processing record for that faction.');
         if (a.gmSide != null) p.gmSide = str(a.gmSide, 300_000);
         if (a.recompute) {
-          const s = await this.sheet(M.turn, a.fid);
-          p.state = G.computeSheet(M.scenario, s.start, s.draft, this.ctxFor(a.fid)).end; p.edited = false;
+          const { res, notes } = await this.computeTurn();
+          p.state = res[a.fid]?.r.end || p.state; p.notes = notes[a.fid] || []; p.edited = false;
         }
         await this.put(k, p); return { proc: p };
       }
@@ -412,6 +441,62 @@ export class Game extends DurableObject {
         M.turn = n + 1; M.phase = 'open'; M.deadlines = { trade: '', submit: '' };
         await this.saveMeta(); return { ok: true, turn: M.turn };
       }
+      // ----- diplomacy: agreements between nations -----
+      case 'agr.propose': {
+        const x = a.agreement || {}, agrs = await this.agrs();
+        const from = gm ? str(x.from, 20) : me.faction, to = str(x.with, 20);
+        const F = this.fac(from), T = this.fac(to);
+        if (from === to) fail('Pick another nation to make an agreement with.');
+        if (!gm && F.npc) fail('That isn’t your nation.', 403);
+        const terms = (Array.isArray(x.terms) ? x.terms : []).slice(0, 24).map(t => ({
+          id: str(t.id, 20) || G.rid('t'), from: t.from === to ? to : from, to: t.from === to ? from : to,
+          item: str(t.item, 60), qty: Math.max(0, Math.round(Number(t.qty) || 0)), amount: Math.max(0, Math.round(Number(t.amount) || 0)),
+          later: !!t.later, when: str(t.when, 200),
+        })).filter(t => (t.item ? t.qty > 0 : t.amount > 0));
+        if (!terms.length) fail('Add at least one term with an amount.');
+        const ag = {
+          id: G.rid('a'), title: str(x.title, 120).trim() || `${F.name} and ${T.name}`, parties: [from, to], proposer: from, pending: to, by: me.name,
+          status: 'proposed', schedule: x.schedule === 'every' ? 'every' : 'once', turns: Math.max(0, Math.round(Number(x.turns) || 0)),
+          vis: x.vis === 'public' ? 'public' : 'secret', text: str(x.text, 30_000), terms, settled: {}, history: [], created: Date.now(),
+        };
+        this.logAgr(ag, `${me.name}${gm ? ' (GM)' : ''} proposed it for ${F.name}.`);
+        if (gm && x.activate) { this.activate(ag); this.logAgr(ag, `Put in force by the GM, from Turn ${ag.startTurn}.`); }
+        agrs.push(ag); await this.put('agr', agrs);
+        return { id: ag.id, status: ag.status };
+      }
+      case 'agr.respond': case 'agr.withdraw': case 'agr.cancel': case 'agr.settle': case 'agr.void': {
+        const agrs = await this.agrs(), ag = agrs.find(x => x.id === a.id) || fail('No such agreement.');
+        const mine = ag.parties.includes(me.faction), who = `${me.name}${gm ? ' (GM)' : ''}`;
+        if (op === 'agr.respond') {
+          if (ag.status !== 'proposed') fail('That proposal has already been answered.');
+          if (!gm && me.faction !== ag.pending) fail('It’s up to the other nation to answer that.', 403);
+          const answering = this.fac(ag.pending).name;
+          if (a.accept) { this.activate(ag); this.logAgr(ag, `${who} accepted for ${answering}. In force from Turn ${ag.startTurn}.`); }
+          else { ag.status = 'declined'; ag.pending = ''; this.logAgr(ag, `${who} declined.`); }
+        } else if (op === 'agr.withdraw') {
+          if (ag.status !== 'proposed') fail('Only open proposals can be withdrawn.');
+          if (!gm && me.faction !== ag.proposer) fail('Only the nation that proposed it can withdraw it.', 403);
+          ag.status = 'withdrawn'; ag.pending = ''; this.logAgr(ag, `${who} withdrew the proposal.`);
+        } else if (op === 'agr.cancel') {
+          if (ag.status !== 'active') fail('Only agreements in force can be cancelled.');
+          if (!gm && !mine) fail('That isn’t your agreement.', 403);
+          ag.status = 'cancelled'; ag.endTurn = M.turn;
+          this.logAgr(ag, `${who} cancelled it. ${ag.startTurn <= M.turn ? `Turn ${M.turn} is the last turn it applies.` : 'It never took effect.'}`);
+        } else if (op === 'agr.settle') {
+          const t = ag.terms.find(x => x.id === a.term) || fail('No such term.');
+          if (!t.later) fail('That term isn’t deferred.');
+          if (!gm && me.faction !== t.from) fail('Only the nation that owes it can settle it.', 403);
+          if (M.phase !== 'open') fail('Settle it while a turn is open.');
+          if (!['active', 'cancelled'].includes(ag.status)) fail('That agreement isn’t in force.');
+          if (a.undo) { if (ag.settled[t.id] !== M.turn) fail('It wasn’t settled this turn.'); delete ag.settled[t.id]; this.logAgr(ag, `${who} took back the settlement.`); }
+          else { if (ag.settled[t.id]) fail(`Already settled in Turn ${ag.settled[t.id]}.`); ag.settled[t.id] = M.turn; this.logAgr(ag, `${who} settled a deferred term in Turn ${M.turn}.`); }
+        } else {
+          gmOnly(); ag.status = 'void'; ag.pending = ''; this.logAgr(ag, `Voided by the GM.`);
+        }
+        await this.put('agr', agrs);
+        return { ok: true, status: ag.status };
+      }
+
       case 'calendar.set': {   // correct the date of the current turn
         gmOnly();
         if (!M.turn) fail('Set the starting date under Rules and scenario.');

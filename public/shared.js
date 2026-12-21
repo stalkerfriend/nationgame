@@ -315,6 +315,22 @@ export function computeSheet(scen, start, draft, ctx = {}) {
   snap('finance', 'After Finance');
 
   // 2. Trade
+  // Agreements with other nations happen first, automatically, on both sides.
+  const agreed = [];
+  for (const t of ctx.transfers || []) {
+    const row = { ...t, short: 0 }, what = `Agreement “${t.title}”`;
+    if (t.item) {
+      if (t.dir === 'out') {
+        const h = have(t.item);
+        if (h < t.qty) { row.short = t.qty - Math.min(t.qty, Math.max(0, h)); warn('trade', `${what}: owes ${t.party} ${t.qty} ${itemName(scen, t.item)} but only ${h} on hand at this point in the turn.`, t.key); }
+        inv[t.item] = h - t.qty;
+      } else inv[t.item] = have(t.item) + t.qty;
+    } else if (t.dir === 'out') {
+      if (cash < t.amount) { row.short = t.amount - Math.min(t.amount, Math.max(0, cash)); warn('trade', `${what}: owes ${t.party} ${money(t.amount)} but only ${money(cash)} is available at this point in the turn.`, t.key); }
+      cash -= t.amount;
+    } else cash += t.amount;
+    agreed.push(row);
+  }
   const sold = {}, bought = {}, trade = [];
   const mk = R.market || {};
   for (const t of D.trade || []) {
@@ -555,7 +571,39 @@ export function computeSheet(scen, start, draft, ctx = {}) {
   end.hqs = hqs; end.units = units;
   for (const n of [...Object.keys(sold), ...Object.keys(bought)]) if (!num(sold[n]) && !num(bought[n])) { delete sold[n]; delete bought[n]; }
 
-  return { eff: E, base: ix.base, why: ix.why, finance, trade, gen, make, build, food, military, influence, intrigue, agents: { active: active.length, max: num(R.maxAgents || 3) }, snaps, warnings: W, end, market: { sold, bought } };
+  return { eff: E, base: ix.base, why: ix.why, finance, agreed, trade, gen, make, build, food, military, influence, intrigue, agents: { active: active.length, max: num(R.maxAgents || 3) }, snaps, warnings: W, end, market: { sold, bought } };
+}
+
+// ---------- agreements between nations ----------
+// An agreement: { id, title, parties: [a, b], proposer, pending, status, schedule: 'once' | 'every', turns, startTurn, endTurn,
+//   terms: [{ id, from, to, item ('' = money), qty, amount, later, when }], settled: { termId: turn }, vis, text, history }.
+// Regular terms fall due in every turn the agreement covers. Deferred terms ("later") are IOUs, due only in the turn the payer settles them.
+export function agreementLastTurn(a) {
+  const start = num(a.startTurn);
+  let last = a.schedule === 'once' ? start : num(a.turns) > 0 ? start + num(a.turns) - 1 : Infinity;
+  if (a.status === 'cancelled') last = Math.min(last, num(a.endTurn));
+  return last;
+}
+export function dueTransfers(agrs, fid, turn, names = {}) {
+  const out = [];
+  for (const a of agrs || []) {
+    if (!(a.parties || []).includes(fid) || !['active', 'cancelled'].includes(a.status) || !num(a.startTurn)) continue;
+    const last = agreementLastTurn(a);
+    for (const t of a.terms || []) {
+      if (t.from !== fid && t.to !== fid) continue;
+      const due = t.later ? num(a.settled?.[t.id]) === turn : turn >= num(a.startTurn) && turn <= last;
+      if (!due) continue;
+      const other = t.from === fid ? t.to : t.from;
+      out.push({ key: `${a.id}:${t.id}`, agr: a.id, title: a.title || 'Agreement', dir: t.from === fid ? 'out' : 'in', other, party: names[other] || other,
+        item: t.item || '', qty: num(t.qty), amount: num(t.amount), later: !!t.later });
+    }
+  }
+  return out;
+}
+// Where an agreement stands, in words.
+export function agreementState(a, turn) {
+  if (a.status === 'active' && agreementLastTurn(a) < turn && !(a.terms || []).some(t => t.later && !a.settled?.[t.id])) return 'completed';
+  return a.status;
 }
 
 // ---------- the market ----------
