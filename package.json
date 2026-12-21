@@ -1,0 +1,14 @@
+{
+  "name": "nationgame",
+  "private": true,
+  "description": "Nation Game: a play-by-web strategic and diplomatic game with a human GM.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

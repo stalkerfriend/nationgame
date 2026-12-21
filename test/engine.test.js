@@ -1,0 +1,182 @@
+// Replays Remelso Turn 05 (Nation Game II) through the ledger, and checks the market.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as G from '../public/shared.js';
+
+function greatGameScenario() {
+  const s = G.defaultScenario();
+  for (const i of s.indices) i.cost = 500;                         // index → level L costs 500 × L
+  const cost = { mine: 100, factory: 250, sam_site: 150, radar: 100, oil_platform: 150, outpost: 100, base: 500 };
+  for (const t of s.assetTypes) if (cost[t.id] != null) t.cost = cost[t.id];
+  s.rules.discount.perPoint = 0;                                    // the turn sheet didn't take the industry discount
+  s.rules.factory.idlePerIndexLevel = 0;                            // no idle-factory income in that game
+  return s;
+}
+
+function remelso(scen) {
+  const A = (id, type, name, territory, level = 1, extra = {}) => ({ id, type, name, territory, level, status: 'ok', ...extra });
+  const start = {
+    ...G.emptyState(scen),
+    money: 276,
+    items: { iron: 2, coal: 2, aluminum: 2, oil: 8, infantry_weapons: 5 },
+    indices: { mining: 2, industry: 4, econ: 3, logi: 3, petro: 4, agri: 0, army: 6, navy: 5, air: 5, influence: 8, intrigue: 8 },
+    assets: [
+      A('sh', 'capital', 'State House', 'Remelso'),
+      A('pp1', 'power_plant', 'Power Plant', 'Remelso', 1, { target: 'mining' }),
+      A('pp2', 'power_plant', 'Power Plant', 'Trezit', 1, { target: 'industry' }),
+      A('pp3', 'power_plant', 'Power Plant', 'Crestet', 1, { target: 'econ' }),
+      A('pp4', 'power_plant', 'Power Plant', 'Divdona', 1, { target: 'petro' }),
+      A('radio', 'radio', 'Radio Station', 'Remelso'),
+      A('bank', 'bank', 'Remelso Central Bank', 'Remelso'),
+      A('f1', 'factory', 'Factory II', 'Remelso', 2), A('f2', 'factory', 'Factory', 'Trezit'),
+      A('oil', 'oil_platform', 'Oil Platform II', 'Avansur Bank', 2),
+      A('m1', 'mine', 'Mine', 'Terenta', 1, { item: 'aluminum' }),
+      A('m2', 'mine', 'Mine', 'Planinsk', 1, { item: 'iron' }),
+      A('m3', 'mine', 'Mine', 'Armura', 1, { item: 'coal' }),
+    ],
+    income: [{ id: 'i1', label: 'PRPC', amount: 200 }],
+  };
+  const T = (name, pop = 1, kind = 'land') => ({ id: G.slug(name), name, kind, pop, owner: 'csr', status: 'controlled' });
+  const territories = ['Remelso', 'Crestet', 'Trezit', 'Divdona', 'Peregrine Island', 'Armura', 'Terenta', 'Planinsk'].map(n => T(n)).concat([T('Remelso City', 2, 'city')]);
+  const d = G.emptyDraft();
+  d.trade = [
+    { id: 't1', with: 'npc', who: 'PRPC', dir: 'sell', item: 'oil', qty: 4, price: '' },
+    { id: 't2', with: 'market', dir: 'sell', item: 'refined_oil', qty: 6, price: 4500 },
+    { id: 't3', with: 'market', dir: 'sell', item: 'iron', qty: 3, price: 150 },
+    { id: 't4', with: 'market', dir: 'sell', item: 'coal', qty: 3, price: 300 },
+    { id: 't5', with: 'market', dir: 'sell', item: 'aluminum', qty: 3, price: 300 },
+    { id: 't6', with: 'npc', who: 'Bordeaux', dir: 'buy', item: 'mbts', qty: 3, price: 1200 },
+  ];
+  const nb = (id, type, territory) => ({ id, kind: 'new', type, territory });
+  d.build = [
+    { id: 'b1', kind: 'upgrade', asset: 'm3' }, nb('b2', 'factory', 'Armura'), nb('b3', 'sam_site', 'Armura'), nb('b4', 'radar', 'Armura'),
+    { id: 'b5', kind: 'upgrade', asset: 'm1' }, nb('b6', 'factory', 'Terenta'), nb('b7', 'sam_site', 'Terenta'), nb('b8', 'radar', 'Terenta'),
+    { id: 'b9', kind: 'upgrade', asset: 'm2' }, nb('b10', 'factory', 'Planinsk'), nb('b11', 'sam_site', 'Planinsk'), nb('b12', 'radar', 'Planinsk'),
+    { id: 'b13', kind: 'upgrade', asset: 'oil' }, nb('b14', 'outpost', 'Divdona'), nb('b15', 'base', 'Divdona'),
+    { id: 'b16', kind: 'upgrade', asset: 'f2' },
+    { id: 'b17', kind: 'index', index: 'logi', disc: 30 }, { id: 'b18', kind: 'index', index: 'mining', disc: 30 },
+  ];
+  d.inf = [{ id: 'n1', name: 'Bordelais Equipment Licensing', points: 3 }, { id: 'n2', name: 'Founding the DSN', points: 2 }, { id: 'n3', name: 'Defense of the Nation', points: 5 }];
+  d.intr = [{ id: 'x1', name: 'Broken Arrow', points: 6 }, { id: 'x2', name: 'Founding the DSN', points: 2 }];
+  return { start, territories, draft: d };
+}
+
+test('Remelso Turn 05: finance, trade, generation and construction match the turn sheet', () => {
+  const scen = greatGameScenario(), R = remelso(scen);
+  const r = G.computeSheet(scen, R.start, R.draft, { territories: R.territories, fid: 'csr' });
+  assert.deepEqual([r.eff.mining, r.eff.industry, r.eff.econ, r.eff.petro], [3, 5, 4, 5]);      // the sheet's "2 (3) 4 (5) 3 (4) 4 (5)"
+  assert.equal(r.finance.total, 2376);                                                            // Total Avail: $2376
+  assert.equal(r.snaps.find(s => s.phase === 'trade').money, 6426);                               // the sheet wrote $7626 (missed the MBTs)
+  const gen = Object.fromEntries(r.gen.map(g => [g.item, g.qty]));
+  assert.deepEqual(gen, { oil: 10, aluminum: 3, iron: 3, coal: 3 });                              // "+8 Oil (10)", "+2 (3)"
+  const costs = Object.fromEntries(r.build.map(b => [b.id, b.cost]));
+  assert.equal(costs.b13, 600);                                                                   // Oil Platform → level 3
+  assert.equal(costs.b17, 1400);                                                                  // Logi 3 → 4 with Savary's 30%
+  assert.equal(costs.b18, 1050);                                                                  // Extraction 2 → 3 with Savary's 30%
+  assert.equal(r.end.money, 176);                                                                 // Remaining: $176
+  assert.equal(r.end.indices.logi, 4); assert.equal(r.end.indices.mining, 3);
+  assert.equal(r.end.assets.find(a => a.id === 'oil').level, 3);
+  assert.equal(r.end.items.mbts, 3);
+  // the strict "only what you have at that point" rule flags the early exports
+  const tw = r.warnings.filter(w => w.phase === 'trade').map(w => w.msg).join('\n');
+  for (const k of ['Refined Oil', 'Iron', 'Coal', 'Aluminum']) assert.match(tw, new RegExp(`needs \\d+ ${k} but only`));
+  assert.doesNotMatch(tw, /needs 4 Oil/);                                                       // 4 of the 8 oil to PRPC is fine
+  // influence and intrigue pools
+  assert.equal(r.influence.available, 12); assert.equal(r.influence.left, 2);
+  assert.equal(r.intrigue.available, 10); assert.equal(r.intrigue.counter, 5);
+});
+
+test('military: training adds the branch index, bases have slots, HQs have capacity', () => {
+  const scen = G.defaultScenario();
+  const start = { ...G.emptyState(scen), indices: { army: 5, navy: 3 }, items: { infantry_weapons: 1 },
+    assets: [{ id: 'b', type: 'base', name: 'Castle Grach', territory: 'Remelso', level: 1, status: 'ok', target: 'army' }],
+    hqs: [{ id: 'h', name: '1st HQ', branch: 'army', steps: 5, max: 5 }],
+    units: [1, 2, 3, 4, 5].map(i => ({ id: 'u' + i, name: `${i} Inf`, type: 'infantry', hq: 'h', steps: 3, max: 8 })) };
+  const d = G.emptyDraft();
+  d.mil.u = { u1: { train: 'b' }, u2: { train: 'b' }, u3: { train: 'b', bonus: 2 } };
+  d.mil.raise = [{ id: 'r1', type: 'infantry', name: 'New Inf', base: 'b', to: 'h' }];
+  const r = G.computeSheet(scen, start, d);
+  assert.equal(r.end.units.find(u => u.id === 'u1').steps, 8);
+  assert.equal(r.end.units.find(u => u.id === 'u3').steps, 10);
+  assert.equal(r.end.units.length, 6);
+  assert.equal(r.end.items.infantry_weapons, undefined);                 // equipment used up
+  const mw = r.warnings.filter(w => w.phase === 'military').map(w => w.msg).join('\n');
+  assert.match(mw, /has 2 slots but 4 units/);
+  assert.match(mw, /can command 5 units but has 6/);
+});
+
+test('factories: manufacturing uses recipes, trade goods scale with level, idle factories earn', () => {
+  const scen = G.defaultScenario();
+  const start = { ...G.emptyState(scen), indices: { industry: 2 }, items: { iron: 3, oil: 1 },
+    assets: [{ id: 'f', type: 'factory', name: 'Factory II', level: 2, status: 'ok' }, { id: 'g', type: 'factory', name: 'Idle Works', level: 1, status: 'ok' }] };
+  const d = G.emptyDraft();
+  d.make = [{ id: 'm1', asset: 'f', mode: 'item', item: 'artillery', qty: 1 }, { id: 'm2', asset: 'f', mode: 'goods', input: 'oil', qty: 1 }];
+  const r = G.computeSheet(scen, start, d);
+  assert.equal(r.end.items.iron, 1);                  // artillery takes 2 iron
+  assert.equal(r.end.items.artillery, 1);
+  assert.equal(r.end.items.trade_goods, 2);           // level 2 factory: 1 oil → 2 trade goods
+  assert.equal(r.end.money, 100);                     // idle level 1 factory × industry 2 × $50
+});
+
+test('market: imbalance moves prices, balanced trade does not, floor and ceiling hold', () => {
+  const scen = G.defaultScenario();
+  const food = scen.items.find(i => i.id === 'produce');
+  food.price = 60; food.base = 60; food.min = 30; food.max = 120; food.depth = 10;
+  const p = (sold, bought) => G.marketPreview(scen, { sold: { produce: sold }, bought: { produce: bought } }).find(r => r.id === 'produce').next;
+  assert.equal(p(30, 0), 45);       // everyone dumping food
+  assert.equal(p(20, 10), 55);      // some buyers soften the fall
+  assert.equal(p(15, 15), 60);      // balanced
+  assert.equal(p(0, 40), 75);       // a buying rush
+  assert.equal(p(500, 0), 40);      // capped per turn (−35%), rounded to $5
+  food.price = 32; assert.equal(p(100, 0), 30);   // never below the floor
+  food.locked = true; food.price = 60; assert.equal(p(100, 0), 60);
+});
+
+test('market totals add up only open-market trades', () => {
+  const scen = G.defaultScenario(), start = { ...G.emptyState(scen), items: { iron: 10 } };
+  const d = G.emptyDraft();
+  d.trade = [{ id: 'a', with: 'market', dir: 'sell', item: 'iron', qty: 4, price: '' }, { id: 'b', with: 'player', who: 'Mei', dir: 'sell', item: 'iron', qty: 2, price: 100 }];
+  const r = G.computeSheet(scen, start, d);
+  assert.deepEqual(r.market.sold, { iron: 4 });
+  assert.equal(r.end.money, 4 * 60 + 100);
+});
+
+test('dates, mats, markdown', () => {
+  const scen = G.defaultScenario();
+  assert.equal(G.turnLabel(scen, 2), 'October 1973');
+  assert.equal(G.turnLabel(scen, 5), 'January 1974');
+  assert.deepEqual(G.parseMats('2 iron, 1 Aluminum and 3 MBT', scen), { iron: 2, aluminum: 1, mbts: 3 });
+  assert.equal(G.md('**Bold** <script>'), '<p><strong>Bold</strong> &lt;script&gt;</p>');
+  assert.match(G.md('![map](/api/game/ABCDE/img/x1)'), /<img src="\/api\/game\/ABCDE\/img\/x1"/);
+  assert.doesNotMatch(G.md('![x](https://evil.example/a.png)'), /<img/);
+});
+
+test('warlord rules: disruptions, city ×2, bandwidth per territory, food, upkeep, multi-turn projects', () => {
+  const scen = G.defaultScenario();
+  Object.assign(scen.rules, { cityTaxMult: 2, foodPerPop: 1, poolBase: 3, poolPerTerritory: 1, poolUseIndex: false });
+  const terr = [
+    { id: 'huiyi', name: 'Huiyi', kind: 'land', pop: 3, owner: 'zw', status: 'controlled', disr: ['Bandits control the plantations'] },
+    { id: 'lujing', name: 'Lujing', kind: 'land', pop: 1, owner: 'zw', status: 'controlled' },
+    { id: 'pioliang', name: 'Pioliang', kind: 'city', pop: 4, owner: 'zw', status: 'controlled' },
+  ];
+  const start = { ...G.emptyState(scen), money: 1000, items: { produce: 5 }, indices: { influence: 9 },
+    income: [{ id: 'u1', label: 'Mercenary upkeep (Estampido)', amount: -100 }],
+    units: [{ id: 'g', name: 'Garrison', type: 'infantry', hq: 'reserve', steps: 3, training: 2, notes: 'In training: 2 turns left' }] };
+  const d = G.emptyDraft();
+  d.build = [{ id: 'b1', kind: 'new', type: 'outpost', territory: 'Huiyi', turns: 3 }];
+  const r = G.computeSheet(scen, start, d, { territories: terr, fid: 'zw' });
+  const tax = Object.fromEntries(r.finance.lines.map(l => [l.label, l.amount]));
+  assert.equal(tax['Territory tax'], (2 + 1) * 100);           // Huiyi 3 − 1 disruption, Lujing 1
+  assert.equal(tax['City tax'], 4 * 2 * 100);                   // cities count double
+  assert.equal(tax['Mercenary upkeep (Estampido)'], -100);
+  assert.equal(r.influence.available, 3 + 3);                    // 3 base + 1 per territory, index ignored
+  assert.equal(r.food.need, 8);
+  assert.match(r.warnings.map(w => w.msg).join('\n'), /need 8 Produce this turn but only 5/);
+  const fort = r.end.assets.find(a => a.type === 'outpost');
+  assert.equal(fort.status, 'building'); assert.equal(fort.turnsLeft, 2);
+  assert.equal(r.end.units[0].training, 1);
+  // a turn later the countdown continues
+  const r2 = G.computeSheet(scen, r.end, G.emptyDraft(), { territories: terr, fid: 'zw' });
+  assert.equal(r2.end.assets.find(a => a.type === 'outpost').turnsLeft, 1);
+  assert.equal(r2.end.units[0].training, 0); assert.equal(r2.end.units[0].notes, 'Trained');
+});

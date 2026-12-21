@@ -1,0 +1,406 @@
+// One Game = one Nation Game campaign. Cloudflare keeps each game in its own small server (a Durable Object):
+// it holds the true state, checks who may see and do what, and runs the turn cycle.
+//   setup  → the GM builds the world and invites players
+//   open   → players draft and submit their turn sheets
+//   processing → sheets are locked; the GM resolves, writes reports, checks the market, then releases every turn at once
+import { DurableObject } from 'cloudflare:workers';
+import * as G from '../public/shared.js';
+
+const json = (o, status = 200) => Response.json(o, { status });
+const str = (v, n = 200) => String(v ?? '').slice(0, n);
+const KEY_CHARS = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const newKey = (n = 22) => { const b = crypto.getRandomValues(new Uint8Array(n)); return Array.from(b, x => KEY_CHARS[x % KEY_CHARS.length]).join(''); };
+const MAX_DOC = 1_800_000;          // Cloudflare stores up to 2 MB per record
+const fail = (msg, status = 400) => { const e = new Error(msg); e.status = status; throw e; };
+const size = o => JSON.stringify(o).length;
+
+export class Game extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.M = null;
+    ctx.blockConcurrencyWhile(async () => { this.M = (await ctx.storage.get('meta')) || null; });
+  }
+
+  async saveMeta() { if (size(this.M) > MAX_DOC) fail('The game record is too large. Remove some old images or territories.'); await this.ctx.storage.put('meta', this.M); }
+  get = k => this.ctx.storage.get(k);
+  put = async (k, v) => { if (size(v) > MAX_DOC) fail('That is too large to save (2 MB limit per sheet). Shorten it or use fewer images.'); await this.ctx.storage.put(k, v); };
+
+  async fetch(req) {
+    const url = new URL(req.url);
+    const img = url.pathname.match(/\/img\/([a-z0-9]{6,20})$/i);
+    if (img) return this.image(img[1]);
+    if (url.pathname.endsWith('/create')) return this.create(await req.json().catch(() => ({})));
+    if (!this.M) return json({ error: 'There is no game with that code.' }, 404);
+    const body = await req.json().catch(() => ({}));
+    const key = req.headers.get('x-key') || '';
+    const me = this.M.members.find(m => m.key && m.key === key);
+    if (!me) return json({ error: 'That invite link isn’t valid for this game (it may have been replaced). Ask your GM for a new one.' }, 403);
+    try {
+      me.seen = Date.now();
+      const out = await this.act(me, body);
+      return json(out || { ok: true });
+    } catch (e) {
+      return json({ error: e.message || 'Something went wrong.' }, e.status || 400);
+    }
+  }
+
+  async image(id) {
+    const v = await this.get('img:' + id);
+    if (!v) return new Response('Not found', { status: 404 });
+    const bin = Uint8Array.from(atob(v.b64), c => c.charCodeAt(0));
+    return new Response(bin, { headers: { 'content-type': v.type, 'cache-control': 'public, max-age=31536000, immutable' } });
+  }
+
+  async create({ code, name, gm }) {
+    if (this.M) return json({ error: 'taken' }, 409);
+    const gmName = str(gm, 40).trim() || 'Game Master';
+    const key = newKey();
+    this.M = {
+      code, name: str(name, 80).trim() || 'Nation Game', created: Date.now(),
+      phase: 'setup', turn: 0, deadlines: { trade: '', submit: '' },
+      scenario: G.defaultScenario(), factions: [], territories: [], terrNext: null,
+      members: [{ id: G.rid('m'), name: gmName, role: 'gm', faction: '', key, joined: Date.now() }],
+      marketHistory: [], proc: null,
+    };
+    await this.saveMeta();
+    return json({ ok: true, key });
+  }
+
+  // ---------- helpers ----------
+  fac(fid) { return this.M.factions.find(f => f.id === fid) || fail('No such faction.'); }
+  players() { return this.M.factions.filter(f => !f.npc); }
+  sheetKey(n, fid) { return `sheet:${n}:${fid}`; }
+  async sheet(n, fid) { return (await this.get(this.sheetKey(n, fid))) || null; }
+  async factionState(fid) {
+    const f = this.fac(fid), M = this.M;
+    if (f.npc || M.phase === 'setup' || !M.turn) return (await this.get('state:' + fid)) || G.emptyState(M.scenario);
+    if (M.phase === 'processing') { const p = await this.get(`proc:${M.turn}:${fid}`); if (p) return p.state; }
+    return (await this.sheet(M.turn, fid))?.start || G.emptyState(M.scenario);
+  }
+  ctxFor(fid) { return { territories: this.M.territories, fid }; }
+  publicTerritory(t) { const { gm, ...o } = t; return o; }
+  publicFaction(f) { const { gmNotes, ...o } = f; return o; }
+  label(n) { return G.turnLabel(this.M.scenario, n); }
+
+  async statusList() {
+    const M = this.M, out = [];
+    for (const f of this.players()) {
+      const s = M.turn ? await this.sheet(M.turn, f.id) : null;
+      out.push({ fid: f.id, name: f.name, status: s?.status || 'none', savedAt: s?.savedAt || 0, submittedAt: s?.submittedAt || 0 });
+    }
+    return out;
+  }
+
+  async view(me) {
+    const M = this.M, gm = me.role === 'gm';
+    const game = { code: M.code, name: M.name, phase: M.phase, turn: M.turn, label: M.turn ? this.label(M.turn) : 'Setup', deadlines: M.deadlines };
+    const newsTurns = [];
+    for (let n = 1; n <= Math.max(M.turn, 1); n++) if (gm || n <= M.turn) newsTurns.push({ n, label: this.label(n) });
+    const base = {
+      me: { id: me.id, name: me.name, role: me.role, faction: me.faction },
+      game, scenario: M.scenario, marketHistory: M.marketHistory,
+      factions: gm ? M.factions : M.factions.map(f => this.publicFaction(f)),
+      territories: gm ? M.territories : M.territories.map(t => this.publicTerritory(t)),
+      status: await this.statusList(), newsTurns,
+    };
+    if (gm) {
+      base.members = M.members;
+      base.terrNext = M.terrNext;
+      base.proc = M.proc;
+      base.unread = {};
+      for (const f of M.factions) { const t = (await this.get('msgs:' + f.id)) || []; base.unread[f.id] = t.length && !t[t.length - 1].gm ? t.length : 0; }
+    } else {
+      base.members = M.members.filter(m => m.faction === me.faction).map(m => ({ id: m.id, name: m.name, role: m.role, faction: m.faction }));
+    }
+    return base;
+  }
+
+  // ---------- actions ----------
+  async act(me, a) {
+    const M = this.M, gm = me.role === 'gm', op = str(a.op, 40);
+    const mine = fid => { if (!gm && fid !== me.faction) fail('That isn’t your faction.', 403); return fid; };
+    const gmOnly = () => { if (!gm) fail('Only the GM can do that.', 403); };
+
+    switch (op) {
+      case 'load': await this.saveMeta(); return this.view(me);
+
+      // ----- the turn sheet -----
+      case 'sheet.get': {
+        const fid = mine(a.fid || me.faction), n = a.turn ? Number(a.turn) : M.turn;
+        if (!n || n > M.turn) fail('That turn hasn’t happened yet.');
+        const s = await this.sheet(n, fid);
+        if (!s) return { sheet: null };
+        const out = { sheet: s, turn: n, label: this.label(n) };
+        if (gm && M.phase === 'processing' && n === M.turn) out.proc = await this.get(`proc:${n}:${fid}`);
+        if (n < M.turn) out.next = { gmSide: (await this.sheet(n + 1, fid))?.gmSide || '' };
+        return out;
+      }
+      case 'sheet.save': {
+        const fid = mine(a.fid || me.faction), sec = str(a.section, 20);
+        if (!G.DRAFT_SECTIONS.includes(sec)) fail('Unknown section.');
+        if (M.phase !== 'open') fail(M.phase === 'processing' ? 'The GM is processing this turn: sheets are locked.' : 'No turn is open yet.');
+        const k = this.sheetKey(M.turn, fid), s = await this.get(k);
+        if (!s) fail('No sheet for this turn.');
+        if (s.status === 'submitted') fail('This sheet is submitted. Retract it to make changes.');
+        const cur = s.v?.[sec] || 0;
+        if (Number(a.base) !== cur) return { conflict: true, section: sec, value: s.draft[sec], v: cur, by: s.savedBy?.[sec] || 'someone' };
+        if (size(a.value) > 600_000) fail('That section is too long to save.');
+        s.draft[sec] = a.value; s.v = { ...(s.v || {}), [sec]: cur + 1 };
+        s.savedAt = Date.now(); s.savedBy = { ...(s.savedBy || {}), [sec]: me.name };
+        await this.put(k, s);
+        return { v: cur + 1, savedAt: s.savedAt };
+      }
+      case 'sheet.submit': case 'sheet.retract': {
+        const fid = mine(a.fid || me.faction);
+        if (M.phase !== 'open') fail('Sheets are locked while the GM processes the turn.');
+        const k = this.sheetKey(M.turn, fid), s = await this.get(k);
+        if (!s) fail('No sheet for this turn.');
+        s.status = op === 'sheet.submit' ? 'submitted' : 'draft';
+        s.submittedAt = op === 'sheet.submit' ? Date.now() : 0; s.submittedBy = me.name;
+        await this.put(k, s);
+        return { status: s.status };
+      }
+      case 'archive.get': {
+        const fid = mine(a.fid || me.faction), n = Number(a.turn);
+        if (!n || n >= M.turn + (gm ? 1 : 0)) fail('That turn isn’t in the archive yet.');
+        return { sheet: await this.sheet(n, fid), report: (await this.sheet(n + 1, fid))?.gmSide || '', label: this.label(n) };
+      }
+
+      // ----- news, messages, images, faction profile -----
+      case 'news.get': {
+        const n = Number(a.turn);
+        if (!gm && (n < 1 || n > M.turn)) fail('Not published yet.');
+        return { text: (await this.get('news:' + n))?.text || '', turn: n, label: this.label(n) };
+      }
+      case 'news.save': {
+        gmOnly(); const n = Number(a.turn);
+        if (n < 1 || n > M.turn + 1) fail('Bad turn.');
+        await this.put('news:' + n, { text: str(a.text, 300_000) });
+        return { ok: true };
+      }
+      case 'msg.list': {
+        const fid = mine(a.fid || me.faction);
+        return { msgs: (await this.get('msgs:' + fid)) || [] };
+      }
+      case 'msg.send': {
+        const fid = mine(a.fid || me.faction), text = str(a.text, 8000).trim();
+        if (!text) fail('Write something first.');
+        const t = (await this.get('msgs:' + fid)) || [];
+        t.push({ id: G.rid('g'), by: me.name, gm, text, at: Date.now() });
+        await this.put('msgs:' + fid, t.slice(-400));
+        return { msgs: t };
+      }
+      case 'img.put': {
+        const m = /^data:(image\/(png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(String(a.data || ''));
+        if (!m) fail('That isn’t an image.');
+        if (m[3].length > 1_900_000) fail('That image is too large (keep it under about 1.4 MB).');
+        const id = G.rid('').padEnd(8, '0') + G.rid('').slice(0, 4);
+        await this.put('img:' + id, { type: m[1], b64: m[3], by: me.id, at: Date.now() });
+        return { id, url: `/api/game/${M.code}/img/${id}` };
+      }
+      case 'faction.profile': {
+        const f = this.fac(mine(a.fid));
+        const p = a.profile || {};
+        for (const k of ['name', 'leaders', 'motto']) if (p[k] != null) f[k] = str(p[k], 200);
+        if (p.bio != null) f.bio = str(p.bio, 50_000);
+        if (p.color != null && /^#[0-9a-f]{6}$/i.test(p.color)) f.color = p.color;
+        if (p.flag != null) f.flag = str(p.flag, 200);
+        await this.saveMeta();
+        return { ok: true };
+      }
+
+      // ----- GM: world building -----
+      case 'game.save': {
+        gmOnly();
+        if (a.name != null) M.name = str(a.name, 80).trim() || M.name;
+        if (a.deadlines) M.deadlines = { trade: str(a.deadlines.trade, 40), submit: str(a.deadlines.submit, 40) };
+        await this.saveMeta(); return { ok: true };
+      }
+      case 'scenario.save': {
+        gmOnly();
+        if (!a.scenario || typeof a.scenario !== 'object') fail('Bad scenario.');
+        if (size(a.scenario) > 400_000) fail('The scenario is too large.');
+        M.scenario = a.scenario; await this.saveMeta(); return { ok: true };
+      }
+      case 'faction.add': {
+        gmOnly();
+        const f = { id: G.rid('f'), name: str(a.name, 80).trim() || 'New Faction', npc: !!a.npc, color: str(a.color, 7) || '#8a6d3b', leaders: '', motto: '', bio: '', flag: '', gmNotes: '' };
+        M.factions.push(f);
+        await this.put('state:' + f.id, G.emptyState(M.scenario));
+        if (M.turn && !f.npc) {   // joining mid-game: give them a sheet for the current turn
+          await this.put(this.sheetKey(M.turn, f.id), { start: G.emptyState(M.scenario), draft: G.emptyDraft(), v: {}, status: 'draft', gmSide: '' });
+          if (M.phase === 'processing') await this.put(`proc:${M.turn}:${f.id}`, { state: G.emptyState(M.scenario), gmSide: '', submitted: false });
+        }
+        await this.saveMeta(); return { fid: f.id };
+      }
+      case 'faction.gm': {   // GM-only fields
+        gmOnly(); const f = this.fac(a.fid);
+        if (a.gmNotes != null) f.gmNotes = str(a.gmNotes, 50_000);
+        if (a.npc != null && M.phase === 'setup') f.npc = !!a.npc;
+        await this.saveMeta(); return { ok: true };
+      }
+      case 'faction.remove': {
+        gmOnly();
+        if (M.phase !== 'setup') fail('Factions can only be removed during setup. Later, mark them as eliminated in their GM notes.');
+        M.factions = M.factions.filter(f => f.id !== a.fid);
+        for (const m of M.members) if (m.faction === a.fid) m.faction = '';
+        await this.ctx.storage.delete('state:' + a.fid);
+        await this.saveMeta(); return { ok: true };
+      }
+      case 'member.add': {
+        gmOnly();
+        const role = a.role === 'gm' ? 'gm' : 'player', faction = role === 'player' ? str(a.faction, 20) : '';
+        if (role === 'player') this.fac(faction);
+        const m = { id: G.rid('m'), name: str(a.name, 40).trim() || 'Player', role, faction, key: newKey(), joined: Date.now() };
+        M.members.push(m); await this.saveMeta(); return { member: m };
+      }
+      case 'member.update': {
+        gmOnly(); const m = M.members.find(x => x.id === a.id) || fail('No such player.');
+        if (a.name != null) m.name = str(a.name, 40).trim() || m.name;
+        if (a.faction != null && m.role === 'player') { if (a.faction) this.fac(a.faction); m.faction = str(a.faction, 20); }
+        if (a.rekey) m.key = newKey();
+        await this.saveMeta(); return { member: m };
+      }
+      case 'member.remove': {
+        gmOnly();
+        if (a.id === me.id) fail('You can’t remove yourself.');
+        const left = M.members.filter(x => x.id !== a.id);
+        if (!left.some(x => x.role === 'gm')) fail('A game needs at least one GM.');
+        M.members = left; await this.saveMeta(); return { ok: true };
+      }
+      case 'territories.save': {
+        gmOnly();
+        if (!Array.isArray(a.list)) fail('Bad territory list.');
+        const list = a.list.slice(0, 2000).map(t => ({
+          id: str(t.id, 40) || G.rid('t'), name: str(t.name, 80), kind: ['land', 'city', 'sea'].includes(t.kind) ? t.kind : 'land',
+          pop: Number(t.pop) || 0, owner: str(t.owner, 20), status: str(t.status, 20), influence: str(t.influence, 20),
+          features: str(t.features, 400), notes: str(t.notes, 2000), gm: str(t.gm, 4000),
+          disr: Array.isArray(t.disr) ? t.disr.map(x => str(x, 300)).filter(Boolean).slice(0, 20) : [],
+        }));
+        if (M.phase === 'processing') M.terrNext = list; else M.territories = list;
+        await this.saveMeta(); return { ok: true };
+      }
+      case 'state.get': {
+        gmOnly(); return { state: await this.factionState(a.fid) };
+      }
+      case 'state.save': {
+        gmOnly(); const f = this.fac(a.fid), st = a.state;
+        if (!st || typeof st !== 'object') fail('Bad state.');
+        if (f.npc || M.phase === 'setup' || !M.turn) await this.put('state:' + f.id, st);
+        else if (M.phase === 'processing') {
+          const k = `proc:${M.turn}:${f.id}`, p = (await this.get(k)) || {};
+          p.state = st; p.edited = true; await this.put(k, p);
+        } else {
+          const k = this.sheetKey(M.turn, f.id), s = await this.get(k);
+          s.start = st; await this.put(k, s);
+        }
+        return { ok: true };
+      }
+
+      // ----- GM: the turn cycle -----
+      case 'turn.start': {
+        gmOnly();
+        if (M.phase !== 'setup') fail('The game has already started.');
+        if (!this.players().length) fail('Add at least one player faction first.');
+        M.turn = 1; M.phase = 'open';
+        for (const f of this.players()) {
+          const st = (await this.get('state:' + f.id)) || G.emptyState(M.scenario);
+          await this.put(this.sheetKey(1, f.id), { start: st, draft: G.emptyDraft(), v: {}, status: 'draft', gmSide: (await this.get('brief:' + f.id))?.text || '' });
+        }
+        M.marketHistory = [{ turn: 1, prices: Object.fromEntries(M.scenario.items.map(i => [i.id, i.price])) }];
+        await this.saveMeta(); return { ok: true };
+      }
+      case 'brief.save': {   // the GM's opening report to a faction, shown on its Turn 1 sheet
+        gmOnly(); this.fac(a.fid);
+        if (M.phase === 'setup') await this.put('brief:' + a.fid, { text: str(a.text, 300_000) });
+        else { const k = this.sheetKey(M.turn, a.fid), s = await this.get(k); if (s) { s.gmSide = str(a.text, 300_000); await this.put(k, s); } }
+        return { ok: true };
+      }
+      case 'brief.get': {
+        gmOnly(); this.fac(a.fid);
+        if (M.phase === 'setup') return { text: (await this.get('brief:' + a.fid))?.text || '' };
+        return { text: (await this.sheet(M.turn, a.fid))?.gmSide || '' };
+      }
+      case 'turn.process': {
+        gmOnly();
+        if (M.phase !== 'open') fail('No open turn to process.');
+        const results = [];
+        for (const f of this.players()) {
+          const s = await this.sheet(M.turn, f.id);
+          if (!s) continue;
+          const r = G.computeSheet(M.scenario, s.start, s.draft, this.ctxFor(f.id));
+          results.push(r);
+          const k = `proc:${M.turn}:${f.id}`, old = (await this.get(k)) || {};
+          await this.put(k, { state: r.end, gmSide: old.gmSide || '', submitted: s.status === 'submitted', warnings: r.warnings.length, edited: false });
+        }
+        const totals = G.marketTotals(results);
+        M.proc = { totals, overrides: M.proc?.overrides || {}, at: Date.now() };
+        M.terrNext = G.clone(M.territories);
+        M.phase = 'processing';
+        await this.saveMeta(); return { ok: true };
+      }
+      case 'turn.reopen': {
+        gmOnly();
+        if (M.phase !== 'processing') fail('The turn isn’t being processed.');
+        M.phase = 'open'; M.terrNext = null;   // proc records keep the GM's written reports; states are recomputed on the next Process
+        await this.saveMeta(); return { ok: true };
+      }
+      case 'proc.save': {
+        gmOnly();
+        if (M.phase !== 'processing') fail('The turn isn’t being processed.');
+        const k = `proc:${M.turn}:${a.fid}`, p = (await this.get(k)) || fail('No processing record for that faction.');
+        if (a.gmSide != null) p.gmSide = str(a.gmSide, 300_000);
+        if (a.recompute) {
+          const s = await this.sheet(M.turn, a.fid);
+          p.state = G.computeSheet(M.scenario, s.start, s.draft, this.ctxFor(a.fid)).end; p.edited = false;
+        }
+        await this.put(k, p); return { proc: p };
+      }
+      case 'market.override': {
+        gmOnly();
+        if (M.phase !== 'processing') fail('Market prices are set while processing a turn.');
+        const id = str(a.item, 60);
+        if (a.price === null || a.price === '') delete M.proc.overrides[id];
+        else M.proc.overrides[id] = Math.max(0, Number(a.price) || 0);
+        await this.saveMeta(); return { ok: true };
+      }
+      case 'turn.release': {
+        gmOnly();
+        if (M.phase !== 'processing') fail('Process the turn before releasing it.');
+        const n = M.turn;
+        for (const f of this.players()) {
+          const p = await this.get(`proc:${n}:${f.id}`);
+          const st = p?.state || (await this.sheet(n, f.id))?.start || G.emptyState(M.scenario);
+          await this.put(this.sheetKey(n + 1, f.id), { start: st, draft: G.emptyDraft(), v: {}, status: 'draft', gmSide: p?.gmSide || '' });
+        }
+        // the market moves
+        const preview = G.marketPreview(M.scenario, M.proc?.totals);
+        const prices = {};
+        for (const r of preview) {
+          const item = M.scenario.items.find(i => i.id === r.id);
+          const o = M.proc?.overrides?.[r.id];
+          item.price = o != null ? o : r.next; prices[r.id] = item.price;
+        }
+        M.marketHistory.push({ turn: n + 1, prices, totals: M.proc?.totals });
+        if (M.marketHistory.length > 200) M.marketHistory = M.marketHistory.slice(-200);
+        if (M.terrNext) M.territories = M.terrNext;
+        M.terrNext = null; M.proc = null;
+        M.turn = n + 1; M.phase = 'open'; M.deadlines = { trade: '', submit: '' };
+        await this.saveMeta(); return { ok: true, turn: M.turn };
+      }
+      case 'sheet.unlock': {
+        gmOnly();
+        const k = this.sheetKey(M.turn, a.fid), s = (await this.get(k)) || fail('No sheet.');
+        s.status = 'draft'; await this.put(k, s); return { ok: true };
+      }
+      case 'game.export': {
+        gmOnly();
+        const all = await this.ctx.storage.list();
+        const out = {};
+        for (const [k, v] of all) if (!k.startsWith('img:')) out[k] = v;
+        return { backup: out, exported: Date.now() };
+      }
+      default: fail('Unknown action: ' + op);
+    }
+  }
+}
