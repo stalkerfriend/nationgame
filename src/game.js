@@ -125,7 +125,17 @@ export class Game extends DurableObject {
     const gmOnly = () => { if (!gm) fail('Only the GM can do that.', 403); };
 
     switch (op) {
-      case 'load': await this.saveMeta(); return this.view(me);
+      case 'load': {
+        if (a.as) {   // the GM sees the game exactly as one nation's players do
+          if (!gm) fail('Only the GM can do that.', 403);
+          const f = this.fac(a.as);
+          if (f.npc) fail('NPC nations don’t have player screens.');
+          const v = await this.view({ id: me.id, name: me.name, role: 'player', faction: f.id });
+          v.me.viewAs = true;
+          return v;
+        }
+        await this.saveMeta(); return this.view(me);
+      }
 
       // ----- the turn sheet -----
       case 'sheet.get': {

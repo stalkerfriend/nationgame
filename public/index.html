@@ -39,6 +39,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .turninfo b { color: var(--paper); font-weight: 600; }
 .me { margin-left: auto; color: #C5D0D8; font-size: 15px; }
 .me .gmtag { color: #E3C77E; }
+select.viewas { background: transparent; color: #C5D0D8; border: 1px solid #56636F; padding: 2px 6px; font-size: 14px; margin-right: 10px; }
+select.viewas option { color: var(--ink); background: #fff; }
+.viewbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--brass-bg); color: var(--ink); border-bottom: 3px solid var(--brass); padding: 8px 24px; }
+.viewbar b { font-weight: 600; }
+.viewbar .btn { background: var(--brass); border-color: var(--brass); }
 .tabs { display: flex; gap: 2px; padding: 0 16px; overflow-x: auto; }
 .tabs button { background: none; border: 0; color: #C5D0D8; padding: 8px 10px 9px; cursor: pointer; border-bottom: 3px solid transparent; white-space: nowrap; font-weight: 500; }
 .tabs button:hover { color: var(--paper); }
@@ -74,12 +79,13 @@ p { margin: 6px 0 10px; }
 /* ---------- sheet sections ---------- */
 .sheet-head { display: grid; grid-template-columns: auto 1fr auto; gap: 18px; align-items: center; padding-bottom: 16px; border-bottom: 2px solid var(--ink); }
 .sheet-head .flag { width: 72px; height: 48px; }
+.head-act { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; text-align: right; }
 .sheet-head h1 { font-size: 28px; }
 .sheet-head .sub { color: var(--ink2); }
 .stamp { display: inline-block; font: 700 26px/1 var(--ui); letter-spacing: .1em; color: var(--red); border: 3px solid var(--red); padding: 5px 12px 3px; transform: rotate(-7deg); opacity: .88; mix-blend-mode: multiply; }
 .stamp.thunk { animation: thunk .28s cubic-bezier(.2,1.6,.4,1); }
 @keyframes thunk { from { transform: rotate(-12deg) scale(1.5); opacity: 0; } to { transform: rotate(-7deg) scale(1); opacity: .88; } }
-.sec { padding: 22px 0 8px; border-bottom: 1px solid var(--line); scroll-margin-top: 110px; }
+.sec { padding: 22px 0 8px; border-bottom: 1px solid var(--line); scroll-margin-top: calc(var(--hdr, 96px) + 14px); }
 .sec:last-child { border-bottom: 0; }
 .sec > h2 { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
 .sec > h2 .n { font-size: 34px; font-weight: 700; color: var(--rule); min-width: 34px; line-height: .9; }
@@ -133,7 +139,7 @@ td.calc { white-space: nowrap; text-align: right; }
 .add:hover { border-color: var(--blue); background: #EEF3F6; }
 
 /* ---------- the ledger margin ---------- */
-.ledger { position: sticky; top: 104px; background: var(--ledger); border: 1px solid var(--rule); max-height: calc(100vh - 124px); overflow: auto; }
+.ledger { position: sticky; top: calc(var(--hdr, 96px) + 12px); background: var(--ledger); border: 1px solid var(--rule); max-height: calc(100vh - var(--hdr, 96px) - 28px); overflow: auto; }
 .ledger h3 { margin: 0; padding: 10px 12px 6px; font-size: 17px; border-bottom: 2px solid var(--ink); }
 .ledger table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .ledger th, .ledger td { padding: 3px 4px; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap; }

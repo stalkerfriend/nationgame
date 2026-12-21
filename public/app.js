@@ -7,7 +7,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const LEVEL_DIE = ['—', 'd6', 'd8', 'd10', 'd12', 'd20', 'd20+'];
 
 const S = {
-  code: '', key: '', D: null, tab: '', cur: null,
+  code: '', key: '', D: null, tab: '', cur: null, as: '', gmTab: '',
   dirty: {}, timers: {}, saving: 0, err: '',
   scen: null, terr: null, st: null, stFid: '', pf: null, tx: {}, dl: null,
   sel: {}, pv: {}, msgs: [], news: null, showAll: false,
@@ -15,6 +15,10 @@ const S = {
 
 // ---------- server ----------
 async function api(op, args = {}) {
+  if (S.as) {
+    if (op === 'load') args = { as: S.as, ...args };
+    else if (['sheet.get', 'msg.list', 'archive.get'].includes(op) && args.fid === undefined) args = { ...args, fid: S.as };
+  }
   const r = await fetch(`/api/game/${S.code}`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-key': S.key }, body: JSON.stringify({ op, ...args }),
   });
@@ -42,7 +46,7 @@ function deadline(v) {
   const rel = d < 0 ? 'passed' : hrs < 36 ? `in ${Math.max(1, hrs)} hour${hrs === 1 ? '' : 's'}` : `in ${days} days`;
   return `${t.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} (${rel})`;
 }
-const ro = root => root === 'd' && S.cur?.ro;
+const ro = root => !!S.as || (root === 'd' && S.cur?.ro);
 const dis = root => (ro(root) ? ' disabled' : '');
 
 function fIn(root, path, val, o = {}) {
@@ -161,6 +165,7 @@ function setSave() {
 window.addEventListener('beforeunload', ev => { if (Object.keys(S.dirty).length || S.saving) { ev.preventDefault(); ev.returnValue = ''; } });
 
 function bind(el) {
+  if (S.as) return;   // looking, not touching
   const i = el.dataset.b.indexOf(':'), root = el.dataset.b.slice(0, i), path = el.dataset.b.slice(i + 1), R = ROOTS[root];
   if (!R) return;
   const t = el.dataset.t;
@@ -295,7 +300,9 @@ function sheetLayout(top = '', bottom = '') {
 function sheetHead() {
   const c = S.cur, s = c.sheet, f = fac(c.fid) || { name: '?' }, g = S.D.game, sub = s.status === 'submitted';
   let act = '';
-  if (c.mode === 'live' && g.phase === 'open') {
+  if (c.mode === 'live' && S.as) {
+    act = sub ? '<span class="stamp">SUBMITTED</span>' : `<span class="muted">${g.phase === 'open' ? `Not submitted. Last saved ${when(s.savedAt) || 'never'}${s.savedBy ? ` by ${e(Object.values(s.savedBy).pop())}` : ''}` : 'Not submitted'}</span>`;
+  } else if (c.mode === 'live' && g.phase === 'open') {
     act = sub ? `<div class="row end"><span class="stamp${S.justStamped ? ' thunk' : ''}">SUBMITTED</span><button class="btn q" data-a="retract">Retract to make changes</button></div>`
       : `<div class="row end"><span id="savestate" class="savestate"></span><button class="btn big" data-a="submit">Submit turn ${c.turn}</button></div>`;
   } else if (c.mode === 'live' && g.phase === 'processing') {
@@ -308,7 +315,7 @@ function sheetHead() {
   const dl = g.deadlines || {};
   const dls = c.mode === 'live' && g.phase === 'open' && (dl.trade || dl.submit)
     ? `<p class="small">${dl.trade ? `Reach Trade by <b>${e(deadline(dl.trade))}</b>. ` : ''}${dl.submit ? `Submit by <b>${e(deadline(dl.submit))}</b>.` : ''}</p>` : '';
-  return `<div class="sheet-head">${flagImg(f)}<div><h1>${e(f.name)}</h1><div class="sub">Turn ${c.turn}: ${e(c.label)}${f.leaders ? `. Led by ${e(f.leaders)}` : ''}</div>${dls}</div>${act}</div>`;
+  return `<div class="sheet-head">${flagImg(f)}<div><h1>${e(f.name)}</h1><div class="sub">Turn ${c.turn}: ${e(c.label)}${f.leaders ? `. Led by ${e(f.leaders)}` : ''}</div>${dls}</div><div class="head-act">${act}</div></div>`;
 }
 function sheetBody() {
   const c = S.cur, s = c.sheet, st = s.start, d = s.draft, sc = scen();
@@ -590,8 +597,10 @@ function header() {
   const phase = { setup: 'setting up', open: 'turn open', processing: 'GM processing' }[g.phase];
   return `<header class="top"><div class="bar"><a class="brand" href="/">Nation Game</a><span class="gname">${e(g.name)}</span>
     <span class="turninfo">${g.turn ? `<b>Turn ${g.turn}</b>, ${e(g.label)}` : '<b>Setup</b>'} (${phase})</span>
-    <span class="me">${e(D.me.name)}${gm ? ', <span class="gmtag">Game Master</span>' : f ? `, ${e(f.name)}` : ''}</span></div>
-    <nav class="tabs">${TABS().map(([k, l, dot]) => `<button data-a="tab" data-v="${k}"${S.tab === k ? ' aria-current="page"' : ''}>${e(l)}${dot ? `<span class="dot">${dot}</span>` : ''}</button>`).join('')}</nav></header>`;
+    <span class="me">${gm && players().length ? `<select id="asfac" class="viewas" aria-label="View the game as a nation">${opt('', 'View as a nation…', '')}${players().map(x => opt(x.id, x.name, '')).join('')}</select> ` : ''}${e(D.me.name)}${gm ? ', <span class="gmtag">Game Master</span>' : f && !D.me.viewAs ? `, ${e(f.name)}` : ''}</span></div>
+    <nav class="tabs">${TABS().map(([k, l, dot]) => `<button data-a="tab" data-v="${k}"${S.tab === k ? ' aria-current="page"' : ''}>${e(l)}${dot ? `<span class="dot">${dot}</span>` : ''}</button>`).join('')}</nav>
+    ${D.me.viewAs ? `<div class="viewbar">${flagImg(f)} <span>Viewing as <b>${e(f?.name || '?')}</b>: this is exactly what their players see. Nothing here can be changed.</span><span class="spacer"></span>
+      <select id="asfac" aria-label="Switch nation">${(S.D.allPlayers || [{ id: f?.id, name: f?.name }]).map(x => opt(x.id, x.name, f?.id)).join('')}</select><button class="btn sm" data-a="exitview">Back to GM view</button></div>` : ''}</header>`;
 }
 
 function view() {
@@ -627,8 +636,8 @@ function nationPage() {
 }
 function profileEditor() {
   const p = S.pf;
-  return `<div class="row" style="margin:12px 0">${flagImg(p, 'lg')}<div class="row"><button class="btn q" data-a="flag">Upload a flag</button>${p.flag ? '<button class="btn q" data-a="flagclear">Remove flag</button>' : ''}</div></div>
-    <div class="fgrid wide">${lab('Name', fIn('pf', 'name', p.name, { names: 'fac:' + p.id }))}${lab('Leaders', fIn('pf', 'leaders', p.leaders, { ph: 'e.g. Chairman Sagones, Col. Mihalis Kelleas' }))}${lab('Motto', fIn('pf', 'motto', p.motto))}${lab('Map color', `<input type="color" data-b="pf:color" value="${e(p.color || '#888888')}">`)}</div>
+  return `<div class="row" style="margin:12px 0">${flagImg(p, 'lg')}${S.as ? '' : `<div class="row"><button class="btn q" data-a="flag">Upload a flag</button>${p.flag ? '<button class="btn q" data-a="flagclear">Remove flag</button>' : ''}</div>`}</div>
+    <div class="fgrid wide">${lab('Name', fIn('pf', 'name', p.name, { names: 'fac:' + p.id }))}${lab('Leaders', fIn('pf', 'leaders', p.leaders, { ph: 'e.g. Chairman Sagones, Col. Mihalis Kelleas' }))}${lab('Motto', fIn('pf', 'motto', p.motto))}${lab('Map color', `<input type="color" data-b="pf:color" value="${e(p.color || '#888888')}"${S.as ? ' disabled' : ''}>`)}</div>
     ${mdbox('pf', 'bio', p.bio, { rows: 6, label: 'Introduce your nation' })}`;
 }
 
@@ -693,7 +702,7 @@ function deskPage() {
   const box = `<div class="paper"><h2>${gm ? `Desk: ${e(facName(fid))}` : 'Your desk with the GM'}</h2>
     <p class="hint">${gm ? 'Only this nation’s players and the GMs see this thread.' : 'Questions, recon requests, “what would this cost?” — only your nation and the GM see this.'}</p>
     ${list || '<p class="muted">No messages yet.</p>'}
-    <div style="margin-top:12px"><textarea id="msgbox" rows="4" placeholder="Write a message…" aria-label="Message"></textarea><div class="row end" style="margin-top:6px"><button class="btn" data-a="send">Send</button></div></div></div>`;
+    ${S.as ? '<p class="hint">Reply to this thread from your own Desk tab.</p>' : `<div style="margin-top:12px"><textarea id="msgbox" rows="4" placeholder="Write a message…" aria-label="Message"></textarea><div class="row end" style="margin-top:6px"><button class="btn" data-a="send">Send</button></div></div>`}</div>`;
   if (!gm) return `<div class="narrow">${box}</div>`;
   return `<div class="split"><div class="side"><h3>Nations</h3>${S.D.factions.map(f => `<button class="it" data-a="seldesk" data-v="${f.id}" aria-current="${f.id === fid}">${flagImg(f)} ${e(f.name)}${S.D.unread?.[f.id] ? '<span class="meta neg">new</span>' : ''}</button>`).join('')}</div>${fid ? box : paperMsg('No nations yet', 'Add nations first.')}</div>`;
 }
@@ -728,7 +737,7 @@ function dashPage() {
       <div class="row"><button class="btn big" data-a="start"${np ? '' : ' disabled'}>Start Turn 1</button><span class="hint">Creates a turn sheet for every player nation.</span></div></div>`;
   }
   const st = D.status, subN = st.filter(s => s.status === 'submitted').length;
-  const board = `<div class="tbl-wrap"><table class="t"><thead><tr><th>Nation</th><th>Sheet</th><th>Last saved</th><th>Submitted</th><th></th></tr></thead><tbody>${st.map(s => `<tr><td>${flagImg(fac(s.fid))} ${e(s.name)}</td><td class="state ${s.status}">${s.status === 'none' ? 'no sheet' : s.status}</td><td>${when(s.savedAt) || '<span class="muted">never</span>'}</td><td>${when(s.submittedAt)}</td><td>${s.status === 'submitted' && g.phase === 'open' ? `<button class="btn q sm" data-a="unlock" data-v="${s.fid}">Unlock</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  const board = `<div class="tbl-wrap"><table class="t"><thead><tr><th>Nation</th><th>Sheet</th><th>Last saved</th><th>Submitted</th><th></th></tr></thead><tbody>${st.map(s => `<tr><td>${flagImg(fac(s.fid))} ${e(s.name)}</td><td class="state ${s.status}">${s.status === 'none' ? 'no sheet' : s.status}</td><td>${when(s.savedAt) || '<span class="muted">never</span>'}</td><td>${when(s.submittedAt)}</td><td class="right nowrap"><button class="btn q sm" data-a="viewas" data-v="${s.fid}">View as</button>${s.status === 'submitted' && g.phase === 'open' ? ` <button class="btn q sm" data-a="unlock" data-v="${s.fid}">Unlock</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
   if (g.phase === 'open') {
     return `<div class="paper narrow"><h1>Turn ${g.turn}: ${e(g.label)}</h1><p class="hint">${subN} of ${st.length} sheets submitted.</p>${board}${dateFixer()}
       <h3>Deadlines</h3><div class="fgrid wide">${lab('Everyone reaches Trade by', `<input type="datetime-local" data-b="dl:trade" value="${e(S.dl?.trade || '')}">`)}${lab('Sheets submitted by', `<input type="datetime-local" data-b="dl:submit" value="${e(S.dl?.submit || '')}">`)}</div>
@@ -796,7 +805,7 @@ function factionsPage() {
   if (tab === 'holdings') body = `<p class="hint">${f.npc ? 'NPC nations don’t submit sheets; keep their numbers here.' : phase === 'setup' ? 'What they start Turn 1 with.' : phase === 'open' ? 'Changes show on their current sheet right away.' : 'What they start next turn with. Same as the Process turn tab.'}</p>${S.st ? stateEditor() : '<p class="muted">Loading…</p>'}`;
   if (tab === 'report') body = phase === 'processing' ? '<p class="hint">Write this turn’s report in Process turn.</p>' : `<p class="hint">${phase === 'setup' ? 'Shown at the top of their Turn 1 sheet: the state of their nation, the situation, their opening secrets.' : 'The report at the top of their current sheet. Edit it to correct or add something.'}</p>${mdbox('tx', 'brief', S.tx.brief, { rows: 14 })}`;
   if (tab === 'notes') body = `<div class="gm-only"><span class="gml">Only GMs see this</span>${fTa('tx', 'gmNotes', S.tx.gmNotes, { rows: 10, ph: 'Secret plans, hidden forces, what they don’t know yet…' })}</div>`;
-  return `<div class="split">${side}<div class="paper"><div class="row">${flagImg(f, 'lg')}<div><h1 data-name-of="fac:${f.id}">${e(f.name)}</h1><span class="muted">${f.npc ? 'NPC nation' : 'Player nation'}</span></div><span class="spacer"></span><span id="savestate" class="savestate"></span></div>
+  return `<div class="split">${side}<div class="paper"><div class="row">${flagImg(f, 'lg')}<div><h1 data-name-of="fac:${f.id}">${e(f.name)}</h1><span class="muted">${f.npc ? 'NPC nation' : 'Player nation'}</span></div><span class="spacer"></span><span id="savestate" class="savestate"></span>${f.npc ? '' : `<button class="btn q sm" data-a="viewas" data-v="${f.id}">See what they see</button>`}</div>
     <div class="subtabs">${tabs.map(([k, l]) => `<button data-a="subtab" data-k="facTab" data-v="${k}" aria-current="${tab === k}">${l}</button>`).join('')}</div>${body}</div></div>`;
 }
 const inviteLink = key => `${location.origin}/?g=${S.code}#k=${key}`;
@@ -920,11 +929,11 @@ const TPL = {
 // ---------- loading what each page needs ----------
 async function enterTab(tab, fresh = false) {
   const D = S.D, g = D.game, gm = isGM();
-  S.tab = tab; sessionStorage.setItem('ng:tab:' + S.code, tab);
+  S.tab = tab; if (!S.as) sessionStorage.setItem('ng:tab:' + S.code, tab);
   if (tab === 'sheet' || tab === 'nation') {
     if (g.turn && (fresh || S.cur?.mode !== 'live')) {
       const r = await api('sheet.get');
-      S.cur = r.sheet ? { sheet: r.sheet, fid: D.me.faction, turn: r.turn, label: r.label, mode: 'live', ro: g.phase !== 'open' || r.sheet.status === 'submitted' } : null;
+      S.cur = r.sheet ? { sheet: r.sheet, fid: D.me.faction, turn: r.turn, label: r.label, mode: 'live', ro: !!S.as || g.phase !== 'open' || r.sheet.status === 'submitted' } : null;
     }
     if (tab === 'nation') S.pf = G.clone(fac(D.me.faction) || {});
   }
@@ -969,6 +978,25 @@ async function loadArchive() {
   S.cur = r.sheet ? { sheet: r.sheet, fid, turn: n, label: r.label, mode: 'archive', ro: true, report: r.report, news: r.news, snap: r.snap } : null;
 }
 
+// ---------- the GM viewing as a nation ----------
+async function viewAs(fid) {
+  await flushAll();
+  if (!S.as) S.gmTab = S.tab;
+  const nations = players().map(f => ({ id: f.id, name: f.name }));
+  S.as = fid; S.cur = null;
+  const D = await go(() => api('load'));
+  if (!D) { S.as = ''; return render(); }
+  S.D = D; S.D.allPlayers = nations;
+  await go(() => enterTab(S.tab && TABS().some(t => t[0] === S.tab) ? S.tab : 'sheet', true));
+  render(); window.scrollTo(0, 0);
+}
+async function exitView() {
+  S.as = ''; S.cur = null;
+  S.D = await api('load');
+  await go(() => enterTab(S.gmTab || 'dash', true));
+  render(); window.scrollTo(0, 0);
+}
+
 // ---------- rendering ----------
 function render() {
   const a = document.activeElement, key = a?.dataset?.b, s0 = a?.selectionStart, s1 = a?.selectionEnd, y = window.scrollY;
@@ -976,6 +1004,7 @@ function render() {
   $('#app').innerHTML = S.D ? header() + `<main>${view()}</main>` : '';
   if (key) { const el = document.querySelector(`[data-b="${CSS.escape(key)}"]`); if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(s0, s1); } catch {} } }
   if (open) $('#ledger')?.classList.add('open');
+  const top = $('header.top'); if (top) document.documentElement.style.setProperty('--hdr', top.offsetHeight + 'px');
   window.scrollTo(0, y);
   recalc(); setSave(); advPreview();
 }
@@ -1033,6 +1062,7 @@ function renameEverywhere(key, value) {
 }
 document.addEventListener('change', async ev => {
   const el = ev.target;
+  if (el.id === 'asfac') return el.value ? viewAs(el.value) : null;
   if (el.dataset?.adv != null) return advPreview();
   if (el.dataset?.ov) {
     const id = el.dataset.ov, price = el.value === '' ? null : Number(el.value);
@@ -1142,6 +1172,8 @@ const ACTIONS = {
     }
     await printDocs(docs, `${f?.name || 'Nation'} - ${S.D.game.name} - ${last === 1 ? 'Turn 1' : `Turns 1-${last}`}`);
   },
+  async viewas(el) { await viewAs(el.dataset.v); },
+  async exitview() { await exitView(); },
   async fixdate() {
     const date = { m: Number($('#fixmonth').value), y: Number($('#fixyear').value), w: Number($('#fixweek').value) };
     if (await go(() => api('calendar.set', { date }), `This turn is now ${G.fmtDate(date)}.`)) await reload('dash');
@@ -1216,6 +1248,7 @@ async function poll() {
   const typing = document.activeElement?.matches?.('input, textarea, select');
   try {
     const D = await api('load'), g0 = S.D.game;
+    D.allPlayers = S.D.allPlayers;
     if (D.game.turn !== g0.turn || D.game.phase !== g0.phase) {
       S.D = D;
       toast(D.game.phase === 'open' && D.game.turn !== g0.turn ? `Turn ${D.game.turn} is out. Your new sheet is ready.` : D.game.phase === 'processing' ? 'The GM is processing the turn: sheets are locked.' : 'The game has moved on.');
