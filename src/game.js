@@ -47,7 +47,13 @@ export class Game extends DurableObject {
   async image(id) {
     const v = await this.get('img:' + id);
     if (!v) return new Response('Not found', { status: 404 });
-    const bin = Uint8Array.from(atob(v.b64), c => c.charCodeAt(0));
+    let bin;
+    if (v.parts) {   // a big map image, stored in pieces
+      const bits = [];
+      for (let i = 0; i < v.parts; i++) bits.push(Uint8Array.from(atob((await this.get(`imgp:${id}:${i}`)) || ''), c => c.charCodeAt(0)));
+      bin = new Uint8Array(bits.reduce((n, b) => n + b.length, 0));
+      let o = 0; for (const b of bits) { bin.set(b, o); o += b.length; }
+    } else bin = Uint8Array.from(atob(v.b64), c => c.charCodeAt(0));
     return new Response(bin, { headers: { 'content-type': v.type, 'cache-control': 'public, max-age=31536000, immutable' } });
   }
 
@@ -78,6 +84,50 @@ export class Game extends DurableObject {
     return (await this.sheet(M.turn, fid))?.start || G.emptyState(M.scenario);
   }
   ctxFor(fid) { return { territories: this.M.territories, fid }; }
+  // what's true now, before this turn's orders: what players see on the map
+  async liveState(fid) {
+    const f = this.fac(fid), M = this.M;
+    if (f.npc || M.phase === 'setup' || !M.turn) return (await this.get('state:' + fid)) || G.emptyState(M.scenario);
+    return (await this.sheet(M.turn, fid))?.start || G.emptyState(M.scenario);
+  }
+  async saveFactionState(fid, st) {
+    const f = this.fac(fid), M = this.M;
+    if (f.npc || M.phase === 'setup' || !M.turn) return this.put('state:' + f.id, st);
+    if (M.phase === 'processing') {
+      const k = `proc:${M.turn}:${f.id}`, p = (await this.get(k)) || {};
+      p.state = st; p.edited = true; return this.put(k, p);
+    }
+    const k = this.sheetKey(M.turn, f.id), sh = await this.get(k);
+    sh.start = st; return this.put(k, sh);
+  }
+  async mapDoc() { return (await this.get('map')) || G.emptyMap(); }
+  // HQ moves the GM makes on the map while processing, kept so recomputing a sheet doesn't undo them
+  applyMoves(st, moves) {
+    for (const [hid, mv] of Object.entries(moves || {})) { const h = (st.hqs || []).find(x => x.id === hid); if (h) { if (mv.loc != null) h.loc = mv.loc; if (mv.pub != null) h.pub = mv.pub; } }
+    return st;
+  }
+  // every HQ on the map, and which of them a nation can see
+  async armies(viewer, gmView) {
+    const M = this.M, doc = await this.mapDoc(), next = gmView && M.phase === 'processing';
+    const terr = next ? (M.terrNext || M.territories) : M.territories;
+    const find = G.terrFinder(terr), out = [];
+    const findNow = G.terrFinder(M.territories);
+    for (const f of M.factions) {
+      const st = gmView ? await this.factionState(f.id) : await this.liveState(f.id);
+      const now = next ? await this.liveState(f.id) : null;   // where each HQ started the turn, for the route arrows
+      for (const h of st.hqs || []) {
+        const was = now ? (now.hqs || []).find(x => x.id === h.id) : null;
+        out.push({ fid: f.id, id: h.id, name: h.name || 'HQ', branch: h.branch || '', loc: find(h.loc), locText: h.loc || '', lv: G.levelOf(M.scenario, h), units: (st.units || []).filter(u => u.hq === h.id).length, pub: !!h.pub, ...(was ? { start: findNow(was.loc) } : {}) });
+      }
+    }
+    if (gmView) return out;
+    const fog = M.scenario.rules?.fog || 'near';
+    if (fog === 'none') return out.map(h => (h.fid === viewer ? h : { ...h, units: undefined, locText: undefined }));
+    const sight = new Set(terr.filter(t => t.owner === viewer).map(t => t.id));
+    for (const h of out) if (h.fid === viewer && h.loc) sight.add(h.loc);
+    if (fog === 'near') for (const t of [...sight]) for (const n of doc.adj?.[t] || []) sight.add(n);
+    return out.filter(h => h.fid === viewer || h.pub || (fog === 'near' && h.loc && sight.has(h.loc))).map(h => (h.fid === viewer ? h : { ...h, units: undefined, locText: undefined }));
+  }
   names() { return Object.fromEntries(this.M.factions.map(f => [f.id, f.name])); }
   async agrs() { return (await this.get('agr')) || []; }
   logAgr(a, text) { (a.history ||= []).push({ at: Date.now(), text }); if (a.history.length > 60) a.history = a.history.slice(-60); }
@@ -135,7 +185,7 @@ export class Game extends DurableObject {
       game, scenario: M.scenario, marketHistory: M.marketHistory,
       factions: gm ? M.factions : M.factions.map(f => this.publicFaction(f)),
       territories: gm ? M.territories : M.territories.map(t => this.publicTerritory(t)),
-      status: await this.statusList(), newsTurns,
+      status: await this.statusList(), newsTurns, mapReady: !!(await this.get('map'))?.img,
     };
     const agrs = await this.agrs();
     base.agreements = gm ? agrs : agrs.filter(a => a.parties.includes(me.faction) || (a.vis === 'public' && ['active', 'cancelled'].includes(a.status)));
@@ -246,6 +296,95 @@ export class Game extends DurableObject {
         await this.put('img:' + id, { type: m[1], b64: m[3], by: me.id, at: Date.now() });
         return { id, url: `/api/game/${M.code}/img/${id}` };
       }
+      case 'img.part': {   // a big image (a map), sent in pieces of base64
+        gmOnly();
+        const i = Math.floor(Number(a.i)), n = Math.floor(Number(a.n));
+        if (!(n >= 1 && n <= 16 && i >= 0 && i < n)) fail('Bad upload.');
+        const type = /^image\/(png|jpeg|webp)$/.test(a.type) ? a.type : fail('That isn’t an image.');
+        const chunk = String(a.data || '');
+        if (!/^[A-Za-z0-9+/=]+$/.test(chunk) || chunk.length > 1_900_000) fail('Bad upload.');
+        let id = str(a.id, 20);
+        if (i === 0) { id = G.rid('').padEnd(8, '0') + G.rid('').slice(0, 4); await this.put('imgup:' + id, { n, type, at: Date.now() }); }
+        else { const head = await this.get('imgup:' + id); if (!/^[a-z0-9]{6,20}$/i.test(id) || !head || head.n !== n) fail('That upload went stale. Try again.'); }
+        await this.put(`imgp:${id}:${i}`, chunk);
+        if (i < n - 1) return { id };
+        await this.put('img:' + id, { type, parts: n, by: me.id, at: Date.now() });
+        await this.ctx.storage.delete('imgup:' + id);
+        return { id, url: `/api/game/${M.code}/img/${id}` };
+      }
+      case 'map.get': {
+        const view = gm && a.as ? this.fac(a.as) : null;
+        if (view?.npc) fail('NPC nations don’t have player screens.');
+        const gmView = gm && !view, viewer = view ? view.id : me.faction;
+        const doc = await this.mapDoc();
+        const shown = f => gmView || ((f.vis === 'all' || (f.vis === 'some' && (f.who || []).includes(viewer))) && (!f.from || M.turn >= f.from));
+        const map = { img: doc.img, w: doc.w, h: doc.h, shapes: doc.shapes, adj: doc.adj, style: doc.style || {}, features: (doc.features || []).filter(shown) };
+        if (gmView) Object.assign(map, { extra: doc.extra || {}, pick: doc.pick || {}, v: doc.v || 0 });
+        const out = { map, armies: await this.armies(viewer, gmView), next: gmView && M.phase === 'processing' };
+        if (gmView && M.turn) {   // everyone's plotted routes, for the arrows
+          out.orders = [];
+          for (const f of this.players()) {
+            const sh = await this.sheet(M.turn, f.id);
+            for (const [hid, o] of Object.entries(sh?.draft?.mil?.hq || {})) if (Array.isArray(o?.route) && o.route.length) out.orders.push({ fid: f.id, hq: hid, route: o.route });
+          }
+        }
+        return out;
+      }
+      case 'map.save': {
+        gmOnly();
+        const m = a.map || {}, doc = await this.mapDoc();
+        if (a.base != null && doc.v && a.base !== doc.v) return { conflict: true, v: doc.v };
+        const ring = r => (Array.isArray(r) ? r.slice(0, 40000).map(x => Math.round(Number(x) || 0)) : []);
+        const shapes = {};
+        for (const [tid, sh] of Object.entries(m.shapes || {}).slice(0, 3000)) {
+          const rings = (sh?.rings || []).slice(0, 200).map(ring).filter(r => r.length >= 6 && r.length % 2 === 0);
+          if (rings.length) shapes[str(tid, 40)] = { rings, ...(Array.isArray(sh.lp) && sh.lp.length === 2 ? { lp: sh.lp.map(x => Math.round(Number(x) || 0)) } : {}) };
+        }
+        const links = o => Object.fromEntries(Object.entries(o || {}).slice(0, 3000).map(([k, v]) => [str(k, 40), (Array.isArray(v) ? v : []).slice(0, 200).map(x => str(x, 40))]));
+        const VIS = ['all', 'gm', 'some'];
+        const out = {
+          v: (doc.v || 0) + 1, img: m.img === `/api/game/${M.code}/img/${String(m.img).split('/').pop()}` && /^[a-z0-9]{6,20}$/i.test(String(m.img).split('/').pop()) ? m.img : '', w: Math.max(0, Math.round(Number(m.w) || 0)), h: Math.max(0, Math.round(Number(m.h) || 0)),
+          shapes, adj: links(m.adj), extra: links(m.extra),
+          features: (m.features || []).slice(0, 3000).map(f => ({ id: str(f.id, 40) || G.rid('m'), x: Math.round(Number(f.x) || 0), y: Math.round(Number(f.y) || 0), kind: str(f.kind, 20) || 'pin', label: str(f.label, 120), note: str(f.note, 2000), vis: VIS.includes(f.vis) ? f.vis : 'gm', who: (f.who || []).slice(0, 50).map(x => str(x, 20)), from: Math.max(0, Math.round(Number(f.from) || 0)) })),
+          style: { tint: Math.min(1, Math.max(0, Number(m.style?.tint ?? 0.35))), names: m.style?.names !== false, flags: m.style?.flags !== false },
+          pick: { borders: (m.pick?.borders || []).slice(0, 8).map(c => (Array.isArray(c) ? [...c.slice(0, 3).map(x => Math.min(255, Math.max(0, Math.round(Number(x) || 0)))), c[3] === 0 ? 0 : 1, Math.min(250, Math.max(0, Math.round(Number(c[4]) || 0)))] : [0, 0, 0, 1, 0])), tol: Math.min(250, Math.max(10, Number(m.pick?.tol) || 100)), gap: m.pick?.gap == null || m.pick?.gap === '' ? null : Math.min(40, Math.max(0, Math.round(Number(m.pick.gap)))), mode: m.pick?.mode === 'color' ? 'color' : 'lines' },
+        };
+        if (size(out) > MAX_DOC) fail('The map outlines are too detailed to store. Remove a few, or trace them with fewer points.');
+        await this.put('map', out);
+        return { ok: true, v: out.v };
+      }
+      case 'map.hq': {   // the GM puts an HQ somewhere, or shows it to everyone
+        gmOnly();
+        const f = this.fac(a.fid), st = await this.factionState(f.id), h = (st.hqs || []).find(x => x.id === a.hq) || fail('No such HQ.');
+        const terr = M.phase === 'processing' ? (M.terrNext || M.territories) : M.territories;
+        const mv = {};
+        if (a.loc !== undefined) { const t = terr.find(x => x.id === a.loc); mv.loc = t ? t.name : ''; }
+        if (a.pub !== undefined) mv.pub = !!a.pub;
+        this.applyMoves(st, { [h.id]: mv });
+        await this.saveFactionState(f.id, st);
+        if (M.phase === 'processing' && !f.npc) {
+          const k = `proc:${M.turn}:${f.id}`, p = await this.get(k);
+          if (p) { p.moves = { ...(p.moves || {}), [h.id]: { ...(p.moves?.[h.id] || {}), ...mv } }; await this.put(k, p); }
+        }
+        return { ok: true, loc: h.loc, pub: !!h.pub };
+      }
+      case 'map.moves': {   // every plotted route goes through; the GM then fixes the exceptions
+        gmOnly();
+        if (M.phase !== 'processing') fail('Moves are applied while processing a turn.');
+        const terr = M.terrNext || M.territories;
+        let moved = 0;
+        for (const f of this.players()) {
+          const sh = await this.sheet(M.turn, f.id), k = `proc:${M.turn}:${f.id}`, p = await this.get(k);
+          if (!p) continue;
+          const mvs = {};
+          for (const [hid, o] of Object.entries(sh?.draft?.mil?.hq || {})) {
+            const last = Array.isArray(o?.route) ? o.route[o.route.length - 1] : null, t = terr.find(x => x.id === last);
+            if (t && (p.state.hqs || []).some(h => h.id === hid)) { mvs[hid] = { ...(p.moves?.[hid] || {}), loc: t.name }; moved++; }
+          }
+          if (Object.keys(mvs).length) { p.moves = { ...(p.moves || {}), ...mvs }; this.applyMoves(p.state, mvs); p.edited = true; await this.put(k, p); }
+        }
+        return { moved };
+      }
       case 'faction.profile': {
         const f = this.fac(mine(a.fid));
         const p = a.profile || {};
@@ -334,14 +473,7 @@ export class Game extends DurableObject {
       case 'state.save': {
         gmOnly(); const f = this.fac(a.fid), st = a.state;
         if (!st || typeof st !== 'object') fail('Bad state.');
-        if (f.npc || M.phase === 'setup' || !M.turn) await this.put('state:' + f.id, st);
-        else if (M.phase === 'processing') {
-          const k = `proc:${M.turn}:${f.id}`, p = (await this.get(k)) || {};
-          p.state = st; p.edited = true; await this.put(k, p);
-        } else {
-          const k = this.sheetKey(M.turn, f.id), s = await this.get(k);
-          s.start = st; await this.put(k, s);
-        }
+        await this.saveFactionState(f.id, st);
         return { ok: true };
       }
 
@@ -378,13 +510,13 @@ export class Game extends DurableObject {
         await this.put('snap:' + M.turn, { scenario: M.scenario, territories: M.territories.map(t => this.publicTerritory(t)), transfers: tmap });
         for (const [fid, { s, r }] of Object.entries(res)) {
           const k = `proc:${M.turn}:${fid}`, old = (await this.get(k)) || {};
-          await this.put(k, { state: r.end, gmSide: old.gmSide || '', submitted: s.status === 'submitted', warnings: r.warnings.length, edited: false, notes: notes[fid] || [] });
+          await this.put(k, { state: this.applyMoves(r.end, old.moves), moves: old.moves || {}, gmSide: old.gmSide || '', submitted: s.status === 'submitted', warnings: r.warnings.length, edited: false, notes: notes[fid] || [] });
         }
         // the GM's to-do list, keeping notes and ticks from an earlier pass at this turn
         const npcStates = {};
         for (const f of M.factions.filter(x => x.npc)) npcStates[f.id] = (await this.get('state:' + f.id)) || G.emptyState(M.scenario);
         const sheets = Object.fromEntries(Object.entries(res).map(([fid, { s, r }]) => [fid, { draft: s.draft, start: s.start, status: s.status, r }]));
-        const fresh = G.buildTasks({ scen: M.scenario, factions: M.factions, territories: M.territories, sheets, npcStates });
+        const fresh = G.buildTasks({ scen: M.scenario, factions: M.factions, territories: M.territories, sheets, npcStates, adj: (await this.mapDoc()).adj });
         await this.put('tasks:' + M.turn, { list: G.mergeTasks(fresh, (await this.get('tasks:' + M.turn))?.list || []) });
         const totals = G.marketTotals(Object.values(res).map(x => x.r));
         M.proc = { totals, overrides: M.proc?.overrides || {}, at: Date.now() };
@@ -405,7 +537,7 @@ export class Game extends DurableObject {
         if (a.gmSide != null) p.gmSide = str(a.gmSide, 300_000);
         if (a.recompute) {
           const { res, notes } = await this.computeTurn();
-          p.state = res[a.fid]?.r.end || p.state; p.notes = notes[a.fid] || []; p.edited = false;
+          p.state = this.applyMoves(res[a.fid]?.r.end || p.state, p.moves); p.notes = notes[a.fid] || []; p.edited = false;
         }
         await this.put(k, p); return { proc: p };
       }
@@ -553,7 +685,7 @@ export class Game extends DurableObject {
         gmOnly();
         const all = await this.ctx.storage.list();
         const out = {};
-        for (const [k, v] of all) if (!k.startsWith('img:')) out[k] = v;
+        for (const [k, v] of all) if (!/^img(p|up)?:/.test(k)) out[k] = v;
         return { backup: out, exported: Date.now() };
       }
       default: fail('Unknown action: ' + op);

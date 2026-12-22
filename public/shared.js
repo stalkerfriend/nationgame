@@ -72,6 +72,8 @@ export function defaultScenario() {
       trainBase: 2, trainPerLevel: 1, trainPerIndex: 0,    // base slots: 2, +1 per base level above 1
       newUnitSteps: 0,                                     // 0 = steps equal to the branch index
       hitOn: 4,                                            // combat dice hit on this or higher
+      fog: 'near',                                         // which other nations' HQs show on the map: 'none' (all of them), 'near' (in or next to your land), 'gm' (only those the GM reveals)
+      moveRange: 0,                                        // territories an HQ may move in a turn; 0 = no limit
       maxAgents: 3,
       factory: { domesticPerIndex: 50, idlePerIndexLevel: 50, goodsItem: 'trade_goods' },
       market: { sensitivity: 0.3, maxStep: 0.35, reversion: 0.1, roundTo: 5, sellRatio: 1 },
@@ -615,7 +617,23 @@ export const TASK_KINDS = {
   project: 'Special project', price: 'Price an NPC trade', supplier: 'Confirm a supplier', press: 'Press release',
   notes: 'Notes to the GM', flags: 'Ledger flags', mine: 'Your task',
 };
-const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// names compared without case, accents or punctuation: "Jiaocha" finds "Jiāochā"
+export const normName = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const norm = normName;
+// finds the territory an HQ's location text means (by name or id); '' if none
+export function terrFinder(territories = []) {
+  const by = new Map();
+  for (const t of territories) { by.set(t.id, t.id); const n = normName(t.name); if (n && !by.has(n)) by.set(n, t.id); }
+  return loc => by.get(loc) || by.get(normName(loc)) || '';
+}
+export function emptyMap() { return { v: 0, img: '', w: 0, h: 0, shapes: {}, adj: {}, extra: {}, features: [], style: { tint: 0.35, names: true, flags: true }, pick: { borders: [[0, 0, 0]], tol: 100, gap: null, mode: 'lines' } }; }
+// A plotted route, checked against the map: steps that don't border the last one, and whether it's further than the rules allow.
+export function checkRoute(route = [], from = '', adj = {}, range = 0) {
+  const broken = [];
+  let prev = from;
+  route.forEach((t, i) => { if (prev && adj && Object.keys(adj).length && !(adj[prev] || []).includes(t)) broken.push(i); prev = t; });
+  return { steps: route.length, broken, tooFar: num(range) > 0 && route.length > num(range) };
+}
 // What a free-text target refers to: a territory, a nation, or both ("Remelso").
 export function matchTarget(target, factions = [], territories = []) {
   const t = norm(target);
@@ -625,7 +643,7 @@ export function matchTarget(target, factions = [], territories = []) {
   const fac = factions.find(f => norm(f.name) === t) || factions.find(f => word(norm(f.name), t) || word(t, norm(f.name)));
   return { terr, fac };
 }
-export function buildTasks({ scen, factions, territories, sheets, npcStates = {} }) {
+export function buildTasks({ scen, factions, territories, sheets, npcStates = {}, adj = {} }) {
   const T = [], R = scen.rules, nameOf = id => factions.find(f => f.id === id)?.name || (id === '?' ? 'unknown hands' : 'nobody');
   const ciOf = fid => {
     const r = sheets[fid]?.r;
@@ -639,7 +657,8 @@ export function buildTasks({ scen, factions, territories, sheets, npcStates = {}
     return out;
   };
   const terrLine = tr => `${tr.name}: ${tr.kind === 'sea' ? 'sea zone' : `population ${num(tr.pop)}`}, held by ${nameOf(tr.owner)}${tr.status && tr.status !== 'controlled' ? ` (${tr.status})` : ''}${tr.influence ? `, influenced by ${nameOf(tr.influence)}` : ''}${(tr.disr || []).length ? `. Disruptions: ${tr.disr.join('; ')}` : ''}.`;
-  const add = (fid, kind, ref, o = {}) => T.push({ id: `${fid}:${kind}:${ref}`, fid, kind, ref, title: o.title || TASK_KINDS[kind], target: o.target || '', text: String(o.text || '').slice(0, 20000), helper: o.helper || [], done: false, note: '', inReport: false });
+  const add = (fid, kind, ref, o = {}) => T.push({ id: `${fid}:${kind}:${ref}`, fid, kind, ref, title: o.title || TASK_KINDS[kind], target: o.target || '', text: String(o.text || '').slice(0, 20000), helper: o.helper || [], done: false, note: '', inReport: false, ...(o.to ? { to: o.to } : {}) });
+  const tById = Object.fromEntries(territories.map(t => [t.id, t])), findTerr = terrFinder(territories);
   for (const f of factions) {
     const sh = sheets[f.id]; if (!sh) continue;
     const d = { ...emptyDraft(), ...(sh.draft || {}) }, r = sh.r, st = sh.start || {};
@@ -673,7 +692,20 @@ export function buildTasks({ scen, factions, territories, sheets, npcStates = {}
       add(f.id, 'inf', o.id, { title: o.name || 'Unnamed effort', target: o.target, text: o.text, helper });
     }
     if (String(d.recon || '').trim()) add(f.id, 'recon', 'recon', { text: d.recon });
-    for (const h of st.hqs || []) { const o = d.mil?.hq?.[h.id]; if (String(o?.orders || '').trim()) add(f.id, 'move', h.id, { title: h.name, target: h.loc || '', text: o.orders }); }
+    for (const h of st.hqs || []) {
+      const o = d.mil?.hq?.[h.id], route = Array.isArray(o?.route) ? o.route.filter(t => tById[t]) : [];
+      if (!String(o?.orders || '').trim() && !route.length) continue;
+      const helper = [];
+      if (route.length) {
+        const from = findTerr(h.loc), c = checkRoute(route, from, adj, R.moveRange), dest = tById[route[route.length - 1]];
+        const startName = tById[from]?.name || h.loc || 'unplaced';
+        helper.push(`Route on the map: ${[startName, ...route.map(t => tById[t].name)].join(' → ')}.${c.broken.length ? ` ${c.broken.map(i => `${i ? tById[route[i - 1]].name : startName} and ${tById[route[i]].name}`).join('; ')} don’t share a border.` : ''}${c.tooFar ? ` That’s ${c.steps} moves; the rules allow ${R.moveRange}.` : ''}`);
+        helper.push(terrLine(dest));
+        const there = hqsAt(dest.name).filter(x => !x.startsWith(f.name + ':'));
+        if (there.length) helper.push(`Already there: ${there.join('; ')}.`);
+      }
+      add(f.id, 'move', h.id, { title: h.name, target: route.length ? tById[route[route.length - 1]].name : h.loc || '', text: o?.orders || '', helper, to: route[route.length - 1] || '' });
+    }
     for (const a of st.agents || []) { const o = d.agents?.[a.id]; if (String(o || '').trim()) add(f.id, 'agent', a.id, { title: a.name, text: o, helper: a.text ? [String(a.text).slice(0, 300)] : [] }); }
     if (String(d.projects || '').trim()) add(f.id, 'project', 'projects', { title: 'Special projects', text: d.projects });
     for (const b of d.build || []) if (b.kind === 'custom') {

@@ -1,5 +1,6 @@
 // Nation Game in the browser: the turn sheet with its running ledger, and the GM's tools.
 import * as G from './shared.js';
+import { createMap } from './map.js';
 
 const { esc: e, num, money, rid } = G;
 const $ = (s, r = document) => r.querySelector(s);
@@ -423,6 +424,7 @@ function sheetBody() {
       <span>${num(h.steps)}/${num(h.max) || num(h.steps)} steps</span><span data-calc="hq:${e(h.id)}"></span>${h.loc ? `<span>at ${e(h.loc)}</span>` : ''}
       <span class="spacer"></span><span class="small">Train HQ at</span>${fSel('d', `mil.hqt.${h.id}.train`, d.mil.hqt[h.id]?.train, baseOpts(d.mil.hqt[h.id]?.train))}</div>
       ${lab('Orders', fIn('d', `mil.hq.${h.id}.orders`, d.mil.hq[h.id]?.orders, { ph: 'e.g. Move to Trezit; defend; join Operation Storm' }))}
+      ${(() => { const r = MAP.routeText(h.id, d); return r.length ? `<p class="small">Route on the map: <b>${e([h.loc || 'here', ...r].join(' → '))}</b> <button class="linkish" data-a="tab" data-v="map">Change it on the map</button></p>` : (S.D.mapReady ? '<p class="note">You can also plot this HQ’s route on the Map tab.</p>' : ''); })()}
       ${unitRows(st.units.filter(u => u.hq === h.id))}</div>`).join('');
   const loose = st.units.filter(u => !st.hqs.some(h => h.id === u.hq));
   const military = sec(6, 'military', 'Military', `
@@ -523,7 +525,7 @@ function dossier(c) {
   const unitRow = u => { const o = d.mil.u[u.id] || {}, ut = G.unitTypeOf(sc, u.type);
     return [e(u.name), e(ut.name), `${num(u.steps)}/${num(u.max) || num(u.steps)}`, G.ROMAN(G.levelOf(sc, u)), e(o.orders || ''), [o.to ? `to ${e(hqName(o.to))}` : '', o.train ? `trains at ${e(assetName(o.train))}${num(o.bonus) ? ` (+${num(o.bonus)})` : ''}` : ''].filter(Boolean).join('; ')]; };
   const units = list => tbl(['Unit', 'Type', 'Steps', 'Level', 'Orders', 'Moves and training'], list.map(unitRow));
-  const military = st.hqs.map(h => `<div class="d-blk"><h3>${e(h.name)} <span class="d-note">${num(h.steps)}/${num(h.max) || num(h.steps)} steps${h.loc ? `, ${e(h.loc)}` : ''}</span></h3>${d.mil.hq[h.id]?.orders ? `<p><b>Orders:</b> ${e(d.mil.hq[h.id].orders)}</p>` : ''}${units(st.units.filter(u => u.hq === h.id))}</div>`).join('')
+  const military = st.hqs.map(h => `<div class="d-blk"><h3>${e(h.name)} <span class="d-note">${num(h.steps)}/${num(h.max) || num(h.steps)} steps${h.loc ? `, ${e(h.loc)}` : ''}</span></h3>${d.mil.hq[h.id]?.orders ? `<p><b>Orders:</b> ${e(d.mil.hq[h.id].orders)}</p>` : ''}${MAP.routeText(h.id, d).length ? `<p><b>Route:</b> ${e([h.loc || 'here', ...MAP.routeText(h.id, d)].join(' → '))}</p>` : ''}${units(st.units.filter(u => u.hq === h.id))}</div>`).join('')
     + (() => { const loose = st.units.filter(u => !st.hqs.some(h => h.id === u.hq)); return loose.length ? `<div class="d-blk"><h3>Supreme HQ and reserve</h3>${units(loose)}</div>` : ''; })()
     + (d.mil.raise.length ? `<h3>New units</h3>` + tbl(['Name', 'Type', 'Raised at', 'Assigned to'], d.mil.raise.map(x => [e(x.name || 'New unit'), e(G.unitTypeOf(sc, x.type).name), e(assetName(x.base)), e(hqName(x.to || 'reserve'))])) : '')
     + r.warnings.filter(w => w.phase === 'military').map(w => `<div class="d-flag">${e(w.msg)}</div>`).join('');
@@ -608,8 +610,8 @@ function stateEditor() {
 
 // ---------- pages ----------
 const TABS = () => isGM()
-  ? [['dash', 'Dashboard'], ...(S.D.game.phase === 'processing' ? [['todo', 'To do', openTasks() || ''], ['process', 'Process turn']] : []), ['factions', 'Factions and players'], ['world', 'Map and news'], ['diplo', 'Diplomacy', awaiting().length || ''], ['market', 'Market'], ['scenario', 'Rules and scenario'], ['desk', 'Desk', Object.values(S.D.unread || {}).filter(Boolean).length || ''], ['archive', 'Archive']]
-  : [['sheet', 'Turn sheet'], ['nation', 'My nation'], ['world', 'World'], ['diplo', 'Diplomacy', awaiting().length || ''], ['market', 'Market'], ['desk', 'GM desk'], ['archive', 'Archive']];
+  ? [['dash', 'Dashboard'], ...(S.D.game.phase === 'processing' ? [['todo', 'To do', openTasks() || ''], ['process', 'Process turn']] : []), ['factions', 'Factions and players'], ['map', 'Map'], ['world', 'Territories and news'], ['diplo', 'Diplomacy', awaiting().length || ''], ['market', 'Market'], ['scenario', 'Rules and scenario'], ['desk', 'Desk', Object.values(S.D.unread || {}).filter(Boolean).length || ''], ['archive', 'Archive']]
+  : [['sheet', 'Turn sheet'], ['nation', 'My nation'], ['map', 'Map'], ['world', 'World'], ['diplo', 'Diplomacy', awaiting().length || ''], ['market', 'Market'], ['desk', 'GM desk'], ['archive', 'Archive']];
 const openTasks = () => (S.tasks.length ? S.tasks.filter(t => !t.done).length : S.D.taskCount?.open || 0);
 // Proposals waiting on this viewer: a player's own nation, or for the GM, any NPC nation.
 const awaiting = () => (S.D.agreements || []).filter(a => a.status === 'proposed' && (isGM() ? fac(a.pending)?.npc : a.pending === S.D.me.faction && !S.as));
@@ -639,6 +641,7 @@ function view() {
     case 'todo': return todoPage();
     case 'factions': return factionsPage();
     case 'scenario': return scenarioPage();
+    case 'map': return MAP.page();
   }
   return '';
 }
@@ -758,7 +761,8 @@ function dashPage() {
       ${step(2, np > 0, `Add nations (${np} player, ${nn} NPC)`, 'Player nations get turn sheets. NPC nations are run by you.', 'factions')}
       ${step(3, nm > 0, `Invite players (${nm})`, 'Each player gets a private link. Send it by DM, not in a public channel.', 'factions')}
       ${step(4, D.territories.length > 0, `Add territories (${D.territories.length})`, 'Population, owner, features and disruptions drive taxes.', 'world')}
-      ${step(5, false, 'Set starting holdings and opening reports', 'Money, stockpile, indices, assets, forces and agents for each nation.', 'factions')}</ol>
+      ${step(5, !!D.mapReady, 'Put up the map (optional)', 'Upload your map and click each region to outline its territory. Territories get their owner’s colour and flag; HQs appear where they’re stationed.', 'map')}
+      ${step(6, false, 'Set starting holdings and opening reports', 'Money, stockpile, indices, assets, forces and agents for each nation. An HQ’s location should match a territory’s name to show on the map.', 'factions')}</ol>
       <div class="row"><button class="btn big" data-a="start"${np ? '' : ' disabled'}>Start Turn 1</button><span class="hint">Creates a turn sheet for every player nation.</span></div></div>`;
   }
   const st = D.status, subN = st.filter(s => s.status === 'submitted').length;
@@ -881,6 +885,7 @@ function scenarioPage() {
     <h3>Factories</h3><div class="fgrid">${n('Domestic products: per Industry', 'rules.factory.domesticPerIndex')}${n('Idle factory: per Industry per level', 'rules.factory.idlePerIndexLevel')}${lab('Trade goods item', fSel('sc', 'rules.factory.goodsItem', R.factory.goodsItem, itemOpts(R.factory.goodsItem), { kind: 'item' }))}</div>
     <h3>Influence and intrigue</h3><div class="fgrid">${n('Buy Influence for', 'rules.influenceBuy')}${n('Sell Influence for', 'rules.influenceSell')}${n('Counter-Intrigue share (0–1)', 'rules.counterRatio')}${n('Base points every turn', 'rules.poolBase')}${n('Points per territory held', 'rules.poolPerTerritory')}<div>${fCb('sc', 'rules.poolUseIndex', R.poolUseIndex !== false, 'Plus 1 per index level')}</div>${n('Active agents allowed', 'rules.maxAgents')}</div>
     <h3>Military</h3><div class="fgrid">${n('Steps per unit level', 'rules.stepsPerLevel')}${lab('Round levels', fSel('sc', 'rules.levelRounding', R.levelRounding, opt('down', 'down (10 steps = II)', R.levelRounding) + opt('up', 'up (7 steps = II)', R.levelRounding)))}${n('HQ commands (level I)', 'rules.hqBase')}${n('+ units per HQ level', 'rules.hqPerLevel')}${n('Base training slots', 'rules.trainBase')}${n('+ slots per base level', 'rules.trainPerLevel')}${n('+ slots per branch index', 'rules.trainPerIndex')}${n('New unit steps (0 = branch index)', 'rules.newUnitSteps')}${n('Combat dice hit on (or higher)', 'rules.hitOn')}</div>
+    <h3>The map</h3><div class="fgrid">${lab('Fog of war: other nations’ HQs show', fSel('sc', 'rules.fog', R.fog || 'near', opt('near', 'in or next to your land and HQs', R.fog || 'near') + opt('gm', 'only when the GM reveals them', R.fog || 'near') + opt('none', 'always (no fog)', R.fog || 'near')))}${n('Territories an HQ can move per turn (0 = no limit)', 'rules.moveRange')}</div>
     <h3>Market</h3><div class="fgrid">${n('Sensitivity (0.3 = 30%)', 'rules.market.sensitivity')}${n('Largest move per turn (0.35 = 35%)', 'rules.market.maxStep')}${n('Drift back to base when idle', 'rules.market.reversion')}${n('Round prices to', 'rules.market.roundTo')}${n('Sellers get (1 = full price)', 'rules.market.sellRatio')}</div>`;
   if (tab === 'items') body = `<p class="hint">Price is this turn’s price. Floor and ceiling cap where the market can push it; depth is how many units it takes to move the price noticeably; frozen items never move. Recipes use names, like “1 iron, 1 aluminum”.</p>
     ${rows('sc', 'items', sc.items, [
@@ -959,7 +964,7 @@ const TPL = {
 async function enterTab(tab, fresh = false) {
   const D = S.D, g = D.game, gm = isGM();
   S.tab = tab; if (!S.as) sessionStorage.setItem('ng:tab:' + S.code, tab);
-  if (tab === 'sheet' || tab === 'nation') {
+  if (tab === 'sheet' || tab === 'nation' || (tab === 'map' && (!gm || S.as))) {
     if (g.turn && (fresh || S.cur?.mode !== 'live')) {
       const r = await api('sheet.get');
       S.cur = r.sheet ? { sheet: r.sheet, fid: D.me.faction, turn: r.turn, label: r.label, mode: 'live', ro: !!S.as || g.phase !== 'open' || r.sheet.status === 'submitted' } : null;
@@ -977,6 +982,7 @@ async function enterTab(tab, fresh = false) {
   if (tab === 'factions') { if (!S.sel.fac || (S.sel.fac !== '__gm' && !fac(S.sel.fac))) S.sel.fac = D.factions[0]?.id || '__gm'; await loadFaction(); }
   if (tab === 'process') { if (!S.sel.proc || !fac(S.sel.proc)) S.sel.proc = players()[0]?.id; await Promise.all([loadProc(), loadTasks()]); }
   if (tab === 'todo') await loadTasks();
+  if (tab === 'map') await MAP.load();
   if (tab === 'desk') { if (gm && (!S.sel.desk || !fac(S.sel.desk))) S.sel.desk = D.factions.find(f => D.unread?.[f.id])?.id || D.factions[0]?.id; await loadMsgs(); }
   if (tab === 'archive') { if (!S.sel.arch || S.sel.arch >= g.turn) S.sel.arch = g.turn - 1; if (gm && !S.sel.archFac) S.sel.archFac = players()[0]?.id; await loadArchive(); }
 }
@@ -1024,6 +1030,7 @@ function todoPage() {
       <b>${e(t.title)}</b>${t.target ? `<span class="muted">→ ${e(t.target)}</span>` : ''}<span class="spacer"></span>
       ${t.inReport ? '<span class="note">in the report</span>' : ''}${t.kind === 'mine' ? btn('Remove', 'taskrm', t.id) : ''}</div>
       ${t.helper?.length ? `<div class="helper">${t.helper.map(h => `<p>${e(h)}</p>`).join('')}</div>` : ''}
+      ${t.kind === 'move' && t.to ? `<p><button class="btn q sm" data-a="taskmove" data-v="${e(t.id)}">Move it to ${e(t.target)}</button></p>` : ''}
       ${t.text ? (long ? `<details><summary class="small">Their write-up (${Math.round(t.text.length / 5)} words)</summary><div class="prose">${G.md(t.text)}</div></details>` : `<div class="prose small-prose">${G.md(t.text)}</div>`) : ''}
       ${fTa('tk', `${t.id}.note`, t.note, { rows: 2, ph: 'What happens? Notes can go straight into this nation’s report.', label: 'Your notes' })}</div>`;
   };
@@ -1178,11 +1185,17 @@ async function exitView() {
 function render() {
   const a = document.activeElement, key = a?.dataset?.b, s0 = a?.selectionStart, s1 = a?.selectionEnd, y = window.scrollY;
   const open = $('#ledger')?.classList.contains('open');
-  $('#app').innerHTML = S.D ? header() + `<main>${view()}</main>` : '';
+  const keepImg = $('#mapinner img');
+  $('#app').innerHTML = S.D ? header() + `<main${S.tab === 'map' ? ' class="wide"' : ''}>${view()}</main>` : '';
+  if (S.tab === 'map') {
+    const ni = $('#mapinner img');
+    if (keepImg && ni && keepImg.getAttribute('src') === ni.getAttribute('src')) ni.replaceWith(keepImg);
+  }
   if (key) { const el = document.querySelector(`[data-b="${CSS.escape(key)}"]`); if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(s0, s1); } catch {} } }
   if (open) $('#ledger')?.classList.add('open');
   const top = $('header.top'); if (top) document.documentElement.style.setProperty('--hdr', top.offsetHeight + 'px');
-  window.scrollTo(0, y);
+  window.scrollTo(0, S.tab === 'map' ? 0 : y);
+  if (S.tab === 'map') MAP.mount();
   recalc(); setSave(); advPreview();
 }
 let toastT;
@@ -1227,6 +1240,7 @@ function pickImage(max) {
 document.addEventListener('input', ev => {
   const el = ev.target;
   if (el.dataset?.adv != null) return advPreview();
+  if (el.dataset?.mf) return MAP.onInput(el);
   if (!el.dataset?.b || el.type === 'checkbox' || el.tagName === 'SELECT') return;
   bind(el);
   if (el.dataset.names) renameEverywhere(el.dataset.names, el.value);
@@ -1242,6 +1256,7 @@ document.addEventListener('change', async ev => {
   if (el.id === 'asfac') return el.value ? viewAs(el.value) : null;
   if (el.id === 'dicefac') { S.dice.fac = el.value; S.dice.hq = ''; return render(); }
   if (el.id === 'dicehq') { S.dice.hq = el.value; return; }
+  if (el.dataset?.mf) return MAP.onChange(el);
   if (el.dataset?.adv != null) return advPreview();
   if (el.dataset?.ov) {
     const id = el.dataset.ov, price = el.value === '' ? null : Number(el.value);
@@ -1492,8 +1507,16 @@ async function poll() {
         S.cur.sheet = r.sheet; S.cur.ro = D.game.phase !== 'open' || r.sheet.status === 'submitted';
         toast('Your sheet was updated by a co-leader.'); render();
       }
-    } else if (!typing) render();
+    } else if (!typing && S.tab !== 'map') render();
   } catch {}
 }
+
+const MAP = createMap({ S, api, e, fac, flagImg, opt, toast, render, schedule, isGM, scen, saveSection });
+Object.assign(ACTIONS, MAP.actions, {
+  async taskmove(el) {
+    const t = S.taskMap[el.dataset.v]; if (!t?.to) return;
+    await go(() => api('map.hq', { fid: t.fid, hq: t.ref, loc: t.to }), `${t.title} is now at ${t.target}. It’s there for everyone when you release the turn.`);
+  },
+});
 
 boot();
