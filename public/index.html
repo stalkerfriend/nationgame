@@ -201,6 +201,28 @@ td.gm-cell input { background: var(--brass-bg); }
 .msg .when { color: var(--ink2); font-size: 13px; margin-left: 8px; }
 .msg.from-gm .who { color: var(--brass); }
 
+/* the GM's to-do list */
+.todo-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; align-items: start; }
+.todo-layout > * { min-width: 0; }
+.todo-rail { position: sticky; top: calc(var(--hdr, 96px) + 12px); max-height: calc(100vh - var(--hdr, 96px) - 28px); overflow: auto; }
+.progress { flex: 1; height: 8px; background: #E1E6DE; min-width: 160px; }
+.progress > span { display: block; height: 100%; background: var(--ink); }
+.tgroup > h2 { display: flex; align-items: center; gap: 8px; margin: 22px 0 6px; font-size: 20px; }
+.tgroup > h2 .tail { margin-left: auto; font-size: 14px; font-weight: 500; color: var(--ink2); }
+.collide { font-size: 14px; font-weight: 600; color: var(--red); }
+.task { border: 1px solid var(--line); border-left: 3px solid var(--rule); background: #FBFCF8; padding: 8px 12px; margin: 8px 0; }
+.task.done { opacity: .55; }
+.task .kind { font-size: 13px; color: var(--ink2); border: 1px solid var(--line); padding: 0 6px; border-radius: 2px; white-space: nowrap; }
+.task .helper { background: var(--brass-bg); border-left: 3px solid var(--brass); padding: 2px 10px; margin: 6px 0; font-size: 14px; }
+.task .helper p { margin: 4px 0; }
+.task textarea { min-height: 44px; margin-top: 4px; }
+.small-prose { font-size: 15px; }
+.dice h4 { margin-top: 12px; }
+.roll { border-top: 1px solid var(--line); padding: 8px 0 2px; margin-top: 8px; }
+.roll ul { margin: 4px 0; padding-left: 18px; font-size: 14px; }
+.hit { color: #2F6B3E; font-weight: 600; }
+@media (max-width: 1080px) { .todo-layout { grid-template-columns: minmax(0, 1fr); } .todo-rail { position: static; max-height: none; } }
+
 /* diplomacy */
 .agr ul.terms { margin: 6px 0 4px; padding-left: 20px; }
 .agr .flag { margin-right: -4px; }

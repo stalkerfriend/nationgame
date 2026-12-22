@@ -11,6 +11,7 @@ const S = {
   dirty: {}, timers: {}, saving: 0, err: '',
   scen: null, terr: null, st: null, stFid: '', pf: null, tx: {}, dl: null,
   sel: {}, pv: {}, msgs: [], news: null, showAll: false,
+  tasks: [], taskMap: {}, forces: {}, justDone: new Set(), dice: { fac: '', hq: '', armor: false }, rolls: [],
 };
 
 // ---------- server ----------
@@ -120,6 +121,7 @@ const ROOTS = {
   st: { obj: () => S.st, key: () => 'st:' + S.stFid, saver: () => { const fid = S.stFid, state = S.st; return () => api('state.save', { fid, state }); } },
   pf: { after: () => Object.assign(fac(S.pf.id) || {}, S.pf), obj: () => S.pf, key: () => 'pf:' + S.pf.id, saver: () => { const p = S.pf; return async () => { await api('faction.profile', { fid: p.id, profile: p }); Object.assign(fac(p.id), p); }; } },
   tx: { obj: () => S.tx, key: p => 'tx:' + top(p) + ':' + (S.sel.proc || '') + (S.sel.fac || '') + (S.sel.newsTurn || ''), saver: p => TX[top(p)]() },
+  tk: { obj: () => S.taskMap, key: p => 'tk:' + p.split('.')[0], saver: p => { const id = p.split('.')[0], t = S.taskMap[id]; return () => api('task.save', { id, note: t.note, done: t.done }); } },
   na: { local: true, obj: () => (S.na ||= newAgr()), key: () => 'na', saver: () => () => {} },
   dl: { obj: () => S.dl, key: () => 'dl', saver: () => { const dl = S.dl; return async () => { await api('game.save', { deadlines: dl }); S.D.game.deadlines = G.clone(dl); }; } },
 };
@@ -182,6 +184,7 @@ function bind(el) {
   R.after?.();
   if (!R.local) schedule(R.key(path), R.saver(path));
   if (root === 'd') recalc();
+  if (root === 'tk' && path.endsWith('.done')) S.justDone.add(path.slice(0, -5));
 }
 
 // ---------- the ledger ----------
@@ -605,8 +608,9 @@ function stateEditor() {
 
 // ---------- pages ----------
 const TABS = () => isGM()
-  ? [['dash', 'Dashboard'], ...(S.D.game.phase === 'processing' ? [['process', 'Process turn']] : []), ['factions', 'Factions and players'], ['world', 'Map and news'], ['diplo', 'Diplomacy', awaiting().length || ''], ['market', 'Market'], ['scenario', 'Rules and scenario'], ['desk', 'Desk', Object.values(S.D.unread || {}).filter(Boolean).length || ''], ['archive', 'Archive']]
+  ? [['dash', 'Dashboard'], ...(S.D.game.phase === 'processing' ? [['todo', 'To do', openTasks() || ''], ['process', 'Process turn']] : []), ['factions', 'Factions and players'], ['world', 'Map and news'], ['diplo', 'Diplomacy', awaiting().length || ''], ['market', 'Market'], ['scenario', 'Rules and scenario'], ['desk', 'Desk', Object.values(S.D.unread || {}).filter(Boolean).length || ''], ['archive', 'Archive']]
   : [['sheet', 'Turn sheet'], ['nation', 'My nation'], ['world', 'World'], ['diplo', 'Diplomacy', awaiting().length || ''], ['market', 'Market'], ['desk', 'GM desk'], ['archive', 'Archive']];
+const openTasks = () => (S.tasks.length ? S.tasks.filter(t => !t.done).length : S.D.taskCount?.open || 0);
 // Proposals waiting on this viewer: a player's own nation, or for the GM, any NPC nation.
 const awaiting = () => (S.D.agreements || []).filter(a => a.status === 'proposed' && (isGM() ? fac(a.pending)?.npc : a.pending === S.D.me.faction && !S.as));
 
@@ -632,6 +636,7 @@ function view() {
     case 'archive': return archivePage();
     case 'dash': return dashPage();
     case 'process': return processPage();
+    case 'todo': return todoPage();
     case 'factions': return factionsPage();
     case 'scenario': return scenarioPage();
   }
@@ -765,7 +770,8 @@ function dashPage() {
       <div class="row" style="margin-top:18px"><button class="btn big" data-a="process">Close the turn and start processing</button><span class="hint">Locks every sheet. Unsubmitted sheets are processed as last saved.</span></div>${keep}</div>`;
   }
   return `<div class="paper narrow"><h1>Processing Turn ${g.turn}: ${e(g.label)}</h1><p class="hint">Sheets are locked. Work through these, then release every nation’s next turn at once.</p>${board}
-    <ol><li style="margin:8px 0"><b>Read each sheet and write its results</b><div class="hint">Resolve operations, intrigue and battles; adjust holdings; write the GM’s report. <button class="btn q sm" data-a="tab" data-v="process">Process turn</button></div></li>
+    <ol><li style="margin:8px 0"><b>Work through the to-do list</b><div class="hint">${S.D.taskCount ? `${S.D.taskCount.total - openTasks()} of ${S.D.taskCount.total} done. ` : ''}Every operation, intrigue effort, recon request and loose end from this turn’s sheets. <button class="btn q sm" data-a="tab" data-v="todo">To do</button></div></li>
+    <li style="margin:8px 0"><b>Write each nation’s report and adjust holdings</b><div class="hint">Pull your to-do notes into the report, then apply losses, captures and surprises. <button class="btn q sm" data-a="tab" data-v="process">Process turn</button></div></li>
     <li style="margin:8px 0"><b>Update the map</b><div class="hint">Territories that changed hands, new disruptions. Changes apply on release. <button class="btn q sm" data-a="tab" data-v="world">Map and news</button></div></li>
     <li style="margin:8px 0"><b>Check next turn’s prices</b><div class="hint">See what moved and override anything. <button class="btn q sm" data-a="tab" data-v="market">Market</button></div></li>
     <li style="margin:8px 0"><b>Write the newspaper</b><div class="hint">Published to everyone with Turn ${g.turn + 1}. <button class="btn q sm" data-a="tab" data-v="world">Map and news</button></div></li></ol>
@@ -797,7 +803,8 @@ function processPage() {
   const tab = S.sel.procTab || 'sheet';
   const tabs = `<div class="subtabs">${[['sheet', 'Their sheet'], ['results', 'Results and report']].map(([k, l]) => `<button data-a="subtab" data-k="procTab" data-v="${k}" aria-current="${tab === k}">${l}</button>`).join('')}</div>`;
   const body = tab === 'sheet' ? sheetLayout(`<div class="paper" style="padding:10px 24px">${tabs}</div>`)
-    : `<div class="paper" style="padding:10px 24px">${tabs}</div><div class="paper"><h2>Report to ${e(facName(fid))}</h2><p class="hint">Shown at the top of their Turn ${S.D.game.turn + 1} sheet. Results of operations, intrigue, battles, diplomacy. Images welcome.</p>${mdbox('tx', 'gmSide', S.tx.gmSide, { rows: 16 })}</div>
+    : `<div class="paper" style="padding:10px 24px">${tabs}</div><div class="paper"><div class="row"><h2>Report to ${e(facName(fid))}</h2><span class="spacer"></span>${(() => { const n = S.tasks.filter(t => t.fid === fid && String(t.note || '').trim() && !t.inReport).length; return `<button class="btn q sm" data-a="notes2report"${n ? '' : ' disabled'}>Add notes from the to-do list${n ? ` (${n})` : ''}</button>`; })()}</div>
+      <p class="hint">Shown at the top of their Turn ${S.D.game.turn + 1} sheet. Results of operations, intrigue, battles, diplomacy. Images welcome.</p>${mdbox('tx', 'gmSide', S.tx.gmSide, { rows: 16 })}</div>
       <div class="paper"><div class="row"><h2>Holdings for Turn ${S.D.game.turn + 1}</h2><span class="spacer"></span><span id="savestate" class="savestate"></span><button class="btn q sm" data-a="recompute">Recompute from their sheet</button></div>
       <p class="hint">Calculated from their sheet. Apply sabotage, losses, captures and other surprises here.${S.cur.proc?.edited ? ' <b>You’ve edited these.</b>' : ''}</p>
       ${S.cur.proc?.notes?.length ? `<div class="gm-only"><span class="gml">Agreements that came up short</span>${S.cur.proc.notes.map(n => `<p class="small">${e(n)}</p>`).join('')}</div>` : ''}${stateEditor()}</div>`;
@@ -873,7 +880,7 @@ function scenarioPage() {
     <h3>Construction</h3><div class="fgrid">${n('Each asset level costs × last', 'rules.assetGrowth')}${lab('Discount index', fSel('sc', 'rules.discount.index', R.discount.index, indexOpts(R.discount.index), { kind: 'index' }))}${n('% off per point', 'rules.discount.perPoint')}${n('…for each point above', 'rules.discount.above')}${n('Maximum % off', 'rules.discount.max')}<div>${fCb('sc', 'rules.discount.onIndices', R.discount.onIndices, 'Also discounts index raises')}</div></div>
     <h3>Factories</h3><div class="fgrid">${n('Domestic products: per Industry', 'rules.factory.domesticPerIndex')}${n('Idle factory: per Industry per level', 'rules.factory.idlePerIndexLevel')}${lab('Trade goods item', fSel('sc', 'rules.factory.goodsItem', R.factory.goodsItem, itemOpts(R.factory.goodsItem), { kind: 'item' }))}</div>
     <h3>Influence and intrigue</h3><div class="fgrid">${n('Buy Influence for', 'rules.influenceBuy')}${n('Sell Influence for', 'rules.influenceSell')}${n('Counter-Intrigue share (0–1)', 'rules.counterRatio')}${n('Base points every turn', 'rules.poolBase')}${n('Points per territory held', 'rules.poolPerTerritory')}<div>${fCb('sc', 'rules.poolUseIndex', R.poolUseIndex !== false, 'Plus 1 per index level')}</div>${n('Active agents allowed', 'rules.maxAgents')}</div>
-    <h3>Military</h3><div class="fgrid">${n('Steps per unit level', 'rules.stepsPerLevel')}${lab('Round levels', fSel('sc', 'rules.levelRounding', R.levelRounding, opt('down', 'down (10 steps = II)', R.levelRounding) + opt('up', 'up (7 steps = II)', R.levelRounding)))}${n('HQ commands (level I)', 'rules.hqBase')}${n('+ units per HQ level', 'rules.hqPerLevel')}${n('Base training slots', 'rules.trainBase')}${n('+ slots per base level', 'rules.trainPerLevel')}${n('+ slots per branch index', 'rules.trainPerIndex')}${n('New unit steps (0 = branch index)', 'rules.newUnitSteps')}</div>
+    <h3>Military</h3><div class="fgrid">${n('Steps per unit level', 'rules.stepsPerLevel')}${lab('Round levels', fSel('sc', 'rules.levelRounding', R.levelRounding, opt('down', 'down (10 steps = II)', R.levelRounding) + opt('up', 'up (7 steps = II)', R.levelRounding)))}${n('HQ commands (level I)', 'rules.hqBase')}${n('+ units per HQ level', 'rules.hqPerLevel')}${n('Base training slots', 'rules.trainBase')}${n('+ slots per base level', 'rules.trainPerLevel')}${n('+ slots per branch index', 'rules.trainPerIndex')}${n('New unit steps (0 = branch index)', 'rules.newUnitSteps')}${n('Combat dice hit on (or higher)', 'rules.hitOn')}</div>
     <h3>Market</h3><div class="fgrid">${n('Sensitivity (0.3 = 30%)', 'rules.market.sensitivity')}${n('Largest move per turn (0.35 = 35%)', 'rules.market.maxStep')}${n('Drift back to base when idle', 'rules.market.reversion')}${n('Round prices to', 'rules.market.roundTo')}${n('Sellers get (1 = full price)', 'rules.market.sellRatio')}</div>`;
   if (tab === 'items') body = `<p class="hint">Price is this turn’s price. Floor and ceiling cap where the market can push it; depth is how many units it takes to move the price noticeably; frozen items never move. Recipes use names, like “1 iron, 1 aluminum”.</p>
     ${rows('sc', 'items', sc.items, [
@@ -968,7 +975,8 @@ async function enterTab(tab, fresh = false) {
   if (tab === 'scenario') S.scen = G.clone(D.scenario);
   if (tab === 'dash') S.dl = G.clone(g.deadlines || { trade: '', submit: '' });
   if (tab === 'factions') { if (!S.sel.fac || (S.sel.fac !== '__gm' && !fac(S.sel.fac))) S.sel.fac = D.factions[0]?.id || '__gm'; await loadFaction(); }
-  if (tab === 'process') { if (!S.sel.proc || !fac(S.sel.proc)) S.sel.proc = players()[0]?.id; await loadProc(); }
+  if (tab === 'process') { if (!S.sel.proc || !fac(S.sel.proc)) S.sel.proc = players()[0]?.id; await Promise.all([loadProc(), loadTasks()]); }
+  if (tab === 'todo') await loadTasks();
   if (tab === 'desk') { if (gm && (!S.sel.desk || !fac(S.sel.desk))) S.sel.desk = D.factions.find(f => D.unread?.[f.id])?.id || D.factions[0]?.id; await loadMsgs(); }
   if (tab === 'archive') { if (!S.sel.arch || S.sel.arch >= g.turn) S.sel.arch = g.turn - 1; if (gm && !S.sel.archFac) S.sel.archFac = players()[0]?.id; await loadArchive(); }
 }
@@ -989,6 +997,10 @@ async function loadProc() {
   S.cur = r.sheet ? { sheet: r.sheet, fid, turn: r.turn, label: r.label, mode: 'process', ro: true, proc: r.proc } : null;
   S.tx.gmSide = r.proc?.gmSide || ''; S.st = r.proc?.state || null; S.stFid = fid;
 }
+async function loadTasks() {
+  const r = await api('tasks.get');
+  S.tasks = r.tasks; S.forces = r.forces; S.taskMap = Object.fromEntries(S.tasks.map(t => [t.id, t]));
+}
 async function loadMsgs() {
   const fid = isGM() ? S.sel.desk : S.D.me.faction; if (!fid) { S.msgs = []; return; }
   S.msgs = (await api('msg.list', { fid })).msgs;
@@ -999,6 +1011,67 @@ async function loadArchive() {
   const r = await api('archive.get', { turn: n, fid });
   S.cur = r.sheet ? { sheet: r.sheet, fid, turn: n, label: r.label, mode: 'archive', ro: true, report: r.report, news: r.news, snap: r.snap } : null;
 }
+
+// ---------- the GM's to-do list ----------
+function todoPage() {
+  const T = S.tasks, done = T.filter(t => t.done).length, showDone = !!S.sel.todoDone, by = S.sel.todoBy || 'nation';
+  const visible = T.filter(t => showDone || !t.done || S.justDone.has(t.id));   // a card ticked just now stays put until the view changes
+  const card = t => {
+    const f = fac(t.fid), long = String(t.text || '').length > 500;
+    return `<div class="task${t.done ? ' done' : ''}"><div class="row">
+      <input type="checkbox" data-b="tk:${e(t.id)}.done" data-r${t.done ? ' checked' : ''} aria-label="Done">
+      <span class="kind">${e(G.TASK_KINDS[t.kind] || t.kind)}</span>${f ? `${flagImg(f)}<span class="muted">${e(f.name)}</span>` : ''}
+      <b>${e(t.title)}</b>${t.target ? `<span class="muted">→ ${e(t.target)}</span>` : ''}<span class="spacer"></span>
+      ${t.inReport ? '<span class="note">in the report</span>' : ''}${t.kind === 'mine' ? btn('Remove', 'taskrm', t.id) : ''}</div>
+      ${t.helper?.length ? `<div class="helper">${t.helper.map(h => `<p>${e(h)}</p>`).join('')}</div>` : ''}
+      ${t.text ? (long ? `<details><summary class="small">Their write-up (${Math.round(t.text.length / 5)} words)</summary><div class="prose">${G.md(t.text)}</div></details>` : `<div class="prose small-prose">${G.md(t.text)}</div>`) : ''}
+      ${fTa('tk', `${t.id}.note`, t.note, { rows: 2, ph: 'What happens? Notes can go straight into this nation’s report.', label: 'Your notes' })}</div>`;
+  };
+  let groups = [];
+  if (by === 'nation') {
+    groups = [...S.D.factions.filter(f => !f.npc), { id: '', name: 'General' }].map(f => ({ key: f.id, title: f.name, flag: f.id ? f : null, list: visible.filter(t => (t.fid || '') === f.id) }));
+  } else if (by === 'target') {
+    const m = {};
+    for (const t of visible) (m[t.group || '~'] ||= { key: t.group || '~', title: t.group ? t.groupName : 'No particular target', list: [] }).list.push(t);
+    groups = Object.values(m).map(g => ({ ...g, nations: new Set(g.list.map(t => t.fid).filter(Boolean)).size }))
+      .sort((a, b) => (a.key === '~') - (b.key === '~') || (b.nations > 1) - (a.nations > 1) || a.title.localeCompare(b.title));
+  } else {
+    groups = Object.entries(G.TASK_KINDS).map(([k, l]) => ({ key: k, title: l, list: visible.filter(t => t.kind === k) }));
+  }
+  groups = groups.filter(g => g.list.length);
+  const pct = T.length ? Math.round((done / T.length) * 100) : 0;
+  const main = `<div class="paper"><div class="row"><h1>To do: Turn ${S.D.game.turn}</h1><span class="spacer"></span><span id="savestate" class="savestate"></span></div>
+    <p class="hint">Everything this turn’s sheets ask of you. The brass notes are worked out from the sheets to save you looking things up; the decisions are yours. Tick items off as you go, and add your notes to each nation’s report from Process turn.</p>
+    <div class="row"><div class="progress" aria-label="${done} of ${T.length} done"><span style="width:${pct}%"></span></div><b>${done} of ${T.length} done</b></div>
+    <div class="row" style="margin-top:10px"><div class="subtabs" style="margin:0">${[['nation', 'By nation'], ['target', 'By target'], ['kind', 'By kind']].map(([k, l]) => `<button data-a="subtab" data-k="todoBy" data-v="${k}" aria-current="${by === k}">${l}</button>`).join('')}</div>
+      <span class="spacer"></span><label class="cb small"><input type="checkbox" data-a="tododone"${showDone ? ' checked' : ''}> Show finished items</label></div>
+    ${by === 'target' ? '<p class="hint">Grouped by what they’re aimed at. Places or nations that more than one nation is acting on come first.</p>' : ''}
+    ${groups.length ? groups.map(g => `<section class="tgroup"><h2>${g.flag ? flagImg(g.flag) + ' ' : ''}${e(g.title)}${g.nations > 1 ? ` <span class="collide">${g.nations} nations</span>` : ''}<span class="tail">${g.list.length}</span></h2>${g.list.map(card).join('')}</section>`).join('')
+      : `<p class="muted">${T.length ? 'All done. Release the turn from the Dashboard when the reports are written.' : 'Nothing on the list.'}</p>`}
+    <h3>Add your own task</h3><div class="row"><input id="newtask" placeholder="e.g. Darvi counterattacks at Vir" style="flex:1; min-width:240px">
+      <select id="newtaskfac" aria-label="Nation">${opt('', 'General', '')}${S.D.factions.map(f => opt(f.id, f.name, '')).join('')}</select><button class="btn q" data-a="taskadd">Add</button></div></div>`;
+  return `<div class="todo-layout"><div>${main}</div><aside class="todo-rail">${diceBox()}</aside></div>`;
+}
+function diceBox() {
+  const D = S.dice, nations = S.D.factions.filter(f => (S.forces[f.id] || []).length);
+  if (!D.fac || !S.forces[D.fac]) D.fac = nations[0]?.id || '';
+  const hqs = S.forces[D.fac] || [];
+  if (!hqs.some(h => h.id === D.hq)) D.hq = hqs[0]?.id || '';
+  const hitOn = num(scen().rules.hitOn) || 4;
+  return `<div class="paper dice"><h2>Dice</h2>
+    <h4>Roll for an HQ</h4>${nations.length ? `<p class="hint">Each unit rolls its level’s die (I d6, II d8, III d10, IV d12, V d20) and hits on ${hitOn}+.</p>
+      <div class="row"><select id="dicefac" aria-label="Nation">${nations.map(f => opt(f.id, f.name, D.fac)).join('')}</select>
+      <select id="dicehq" aria-label="HQ">${hqs.map(h => opt(h.id, `${h.name} (${h.units.length})`, D.hq)).join('')}</select></div>
+      <div class="row" style="margin-top:6px"><label class="cb small"><input type="checkbox" id="dicearmor"${D.armor ? ' checked' : ''}> Armored units reroll misses</label><span class="spacer"></span><button class="btn sm" data-a="rollhq">Roll</button></div>`
+      : '<p class="muted small">No nation has units yet.</p>'}
+    <h4>Quick roll</h4><div class="row"><input id="dicen" type="number" min="1" value="${num(D.n) || 3}" style="width:60px" aria-label="How many dice"><span>d</span>
+      <select id="dices" aria-label="Die">${[4, 6, 8, 10, 12, 20, 100].map(n => opt(n, n, D.s || 6)).join('')}</select><span>hits on</span>
+      <input id="dicet" type="number" value="${num(D.t) || hitOn}" style="width:56px" aria-label="Hits on"><button class="btn sm" data-a="rollquick">Roll</button></div>
+    <div class="rolls">${S.rolls.map((r, i) => `<div class="roll"><div class="row"><b>${e(r.title)}</b><span class="spacer"></span><span class="hit">${r.hits} hit${r.hits === 1 ? '' : 's'}</span>${btn('Copy', 'copyroll', i)}</div>
+      <ul>${r.lines.map(l => `<li>${e(l.name)} <span class="muted">${l.die}</span> ${l.rolls.join(' → ')}${l.hit ? ' <span class="hit">hit</span>' : ''}</li>`).join('')}</ul></div>`).join('')}</div></div>`;
+}
+const rand = n => 1 + (crypto.getRandomValues(new Uint32Array(1))[0] % n);
+const rollText = r => `${r.title}: ${r.hits} hit${r.hits === 1 ? '' : 's'}\n` + r.lines.map(l => `${l.name} ${l.die}: ${l.rolls.join(' → ')}${l.hit ? ' (hit)' : ''}`).join('\n');
 
 // ---------- diplomacy ----------
 function agrTerms(a) {
@@ -1167,6 +1240,8 @@ function renameEverywhere(key, value) {
 document.addEventListener('change', async ev => {
   const el = ev.target;
   if (el.id === 'asfac') return el.value ? viewAs(el.value) : null;
+  if (el.id === 'dicefac') { S.dice.fac = el.value; S.dice.hq = ''; return render(); }
+  if (el.id === 'dicehq') { S.dice.hq = el.value; return; }
   if (el.dataset?.adv != null) return advPreview();
   if (el.dataset?.ov) {
     const id = el.dataset.ov, price = el.value === '' ? null : Number(el.value);
@@ -1194,7 +1269,7 @@ document.addEventListener('click', async ev => {
 
 const rootPath = el => { const b = el.dataset.b, i = b.indexOf(':'); return [b.slice(0, i), b.slice(i + 1)]; };
 const ACTIONS = {
-  async tab(el) { await flushAll(); await go(() => enterTab(el.dataset.v)); render(); window.scrollTo(0, 0); },
+  async tab(el) { await flushAll(); S.justDone.clear(); await go(() => enterTab(el.dataset.v)); render(); window.scrollTo(0, 0); },
   add(el) {
     const [root, path] = rootPath(el), R = ROOTS[root], obj = R.obj();
     let list = path ? getPath(obj, path) : obj;
@@ -1226,7 +1301,7 @@ const ACTIONS = {
     S.cur.sheet.status = 'submitted'; S.cur.ro = true; S.justStamped = true; render();
   },
   async retract() { const r = await go(() => api('sheet.retract')); if (!r) return; S.cur.sheet.status = 'draft'; S.cur.ro = false; render(); },
-  async subtab(el) { await flushAll(); S.sel[el.dataset.k] = el.dataset.v; render(); },
+  async subtab(el) { await flushAll(); S.justDone.clear(); S.sel[el.dataset.k] = el.dataset.v; render(); },
   async selfac(el) { await flushAll(); S.sel.fac = el.dataset.v; await go(loadFaction); render(); },
   async selproc(el) { await flushAll(); S.sel.proc = el.dataset.v; await go(loadProc); render(); },
   async seldesk(el) { S.sel.desk = el.dataset.v; await go(loadMsgs); render(); },
@@ -1294,6 +1369,39 @@ const ACTIONS = {
   async agrvoid(el) { if (confirm('Void this agreement? It stops applying to any open turn; processed turns keep what already happened.')) await agrAct('agr.void', { id: el.dataset.v }, 'Voided.'); },
   async agrsettle(el) { await agrAct('agr.settle', { id: el.dataset.v, term: el.dataset.t }, 'Settled: it’s on both turn sheets this turn.'); },
   async agrunsettle(el) { await agrAct('agr.settle', { id: el.dataset.v, term: el.dataset.t, undo: true }, 'Settlement taken back.'); },
+  tododone(el) { S.sel.todoDone = el.checked; S.justDone.clear(); render(); },
+  async taskadd() {
+    const title = $('#newtask').value.trim(); if (!title) return toast('Describe the task first.', true);
+    const r = await go(() => api('task.add', { title, fid: $('#newtaskfac').value })); if (!r) return;
+    S.tasks.push(r.task); S.taskMap[r.task.id] = r.task; render();
+  },
+  async taskrm(el) {
+    if (!(await go(() => api('task.remove', { id: el.dataset.v })))) return;
+    S.tasks = S.tasks.filter(t => t.id !== el.dataset.v); delete S.taskMap[el.dataset.v]; render();
+  },
+  rollhq() {
+    const D = S.dice, h = (S.forces[D.fac] || []).find(x => x.id === D.hq); if (!h) return;
+    D.armor = $('#dicearmor').checked;
+    const lines = G.rollUnits(h.units, { hitOn: num(scen().rules.hitOn) || 4, armorReroll: D.armor, rand }).filter(l => l.die);
+    S.rolls.unshift({ title: `${facName(D.fac)}: ${h.name}`, lines, hits: lines.filter(l => l.hit).length }); S.rolls = S.rolls.slice(0, 12); render();
+  },
+  rollquick() {
+    const D = S.dice; D.n = Math.min(100, Math.max(1, num($('#dicen').value))); D.s = num($('#dices').value); D.t = num($('#dicet').value);
+    const lines = Array.from({ length: D.n }, (_, i) => { const v = rand(D.s); return { name: `Die ${i + 1}`, die: 'd' + D.s, rolls: [v], hit: v >= D.t }; });
+    S.rolls.unshift({ title: `${D.n}d${D.s}, hits on ${D.t}+`, lines, hits: lines.filter(l => l.hit).length }); S.rolls = S.rolls.slice(0, 12); render();
+  },
+  async copyroll(el) { await copy(rollText(S.rolls[Number(el.dataset.v)]), 'Roll copied.'); },
+  async notes2report() {
+    const fid = S.sel.proc, list = S.tasks.filter(t => t.fid === fid && String(t.note || '').trim() && !t.inReport);
+    if (!list.length) return toast('No new notes for this nation on the to-do list.');
+    await flushAll();
+    const block = list.map(t => `### ${t.kind === 'notes' ? 'Your notes to the GM' : t.title}\n${t.note.trim()}`).join('\n\n');
+    S.tx.gmSide = (String(S.tx.gmSide || '').trimEnd() ? S.tx.gmSide.trimEnd() + '\n\n' : '') + block;
+    schedule(ROOTS.tx.key('gmSide'), ROOTS.tx.saver('gmSide')); await flushAll();
+    if (!(await go(() => api('tasks.mark', { ids: list.map(t => t.id), inReport: true })))) return;
+    list.forEach(t => (t.inReport = true)); S.pv['tx:gmSide'] = false; render();
+    toast(`Added ${list.length} note${list.length === 1 ? '' : 's'} to the report. Edit away.`);
+  },
   async viewas(el) { await viewAs(el.dataset.v); },
   async exitview() { await exitView(); },
   async fixdate() {

@@ -141,6 +141,7 @@ export class Game extends DurableObject {
     base.agreements = gm ? agrs : agrs.filter(a => a.parties.includes(me.faction) || (a.vis === 'public' && ['active', 'cancelled'].includes(a.status)));
     if (gm) {
       base.members = M.members;
+      if (M.phase === 'processing') { const list = (await this.get('tasks:' + M.turn))?.list || []; base.taskCount = { open: list.filter(t => !t.done).length, total: list.length }; }
       base.terrNext = M.terrNext;
       base.proc = M.proc;
       base.unread = {};
@@ -379,6 +380,12 @@ export class Game extends DurableObject {
           const k = `proc:${M.turn}:${fid}`, old = (await this.get(k)) || {};
           await this.put(k, { state: r.end, gmSide: old.gmSide || '', submitted: s.status === 'submitted', warnings: r.warnings.length, edited: false, notes: notes[fid] || [] });
         }
+        // the GM's to-do list, keeping notes and ticks from an earlier pass at this turn
+        const npcStates = {};
+        for (const f of M.factions.filter(x => x.npc)) npcStates[f.id] = (await this.get('state:' + f.id)) || G.emptyState(M.scenario);
+        const sheets = Object.fromEntries(Object.entries(res).map(([fid, { s, r }]) => [fid, { draft: s.draft, start: s.start, status: s.status, r }]));
+        const fresh = G.buildTasks({ scen: M.scenario, factions: M.factions, territories: M.territories, sheets, npcStates });
+        await this.put('tasks:' + M.turn, { list: G.mergeTasks(fresh, (await this.get('tasks:' + M.turn))?.list || []) });
         const totals = G.marketTotals(Object.values(res).map(x => x.r));
         M.proc = { totals, overrides: M.proc?.overrides || {}, at: Date.now() };
         M.terrNext = G.clone(M.territories);
@@ -495,6 +502,38 @@ export class Game extends DurableObject {
         }
         await this.put('agr', agrs);
         return { ok: true, status: ag.status };
+      }
+
+      // ----- the GM's to-do list for the turn being processed -----
+      case 'tasks.get': {
+        gmOnly();
+        const list = (await this.get('tasks:' + M.turn))?.list || [];
+        const forces = {};   // for the dice roller: every nation's HQs and units, as they stand
+        for (const f of M.factions) {
+          const st = await this.factionState(f.id), sc = M.scenario;
+          const units = st.units || [], hqs = [...(st.hqs || []), { id: 'reserve', name: 'Supreme HQ and reserve' }];
+          forces[f.id] = hqs.map(h => ({ id: h.id, name: h.name, units: units.filter(u => (h.id === 'reserve' ? !(st.hqs || []).some(x => x.id === u.hq) : u.hq === h.id))
+            .map(u => ({ name: u.name, type: G.unitTypeOf(sc, u.type).name, lv: G.levelOf(sc, u), tags: G.unitTypeOf(sc, u.type).tags || '' })) })).filter(h => h.units.length);
+        }
+        return { tasks: list, forces, turn: M.turn };
+      }
+      case 'task.save': case 'task.add': case 'task.remove': case 'tasks.mark': {
+        gmOnly();
+        const k = 'tasks:' + M.turn, doc = (await this.get(k)) || { list: [] };
+        if (op === 'task.add') {
+          if (a.fid) this.fac(a.fid);
+          const t = { id: G.rid('m'), fid: str(a.fid, 20), kind: 'mine', ref: '', title: str(a.title, 200).trim() || 'Untitled task', target: str(a.target, 120), text: '', helper: [], done: false, note: '', inReport: false, group: '', groupName: str(a.target, 120) };
+          doc.list.push(t); await this.put(k, doc); return { task: t };
+        }
+        if (op === 'tasks.mark') {
+          const ids = new Set((a.ids || []).map(x => str(x, 120)));
+          for (const t of doc.list) if (ids.has(t.id)) t.inReport = !!a.inReport;
+          await this.put(k, doc); return { ok: true };
+        }
+        const t = doc.list.find(x => x.id === a.id) || fail('That task is no longer on the list.');
+        if (op === 'task.remove') { if (t.kind !== 'mine') fail('Only tasks you added can be removed. Tick it done instead.'); doc.list = doc.list.filter(x => x !== t); }
+        else { if (a.note != null) t.note = str(a.note, 30_000); if (a.done != null) t.done = !!a.done; }
+        await this.put(k, doc); return { ok: true };
       }
 
       case 'calendar.set': {   // correct the date of the current turn

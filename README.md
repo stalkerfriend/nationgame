@@ -9,6 +9,7 @@ A play-by-web home for Nation Game campaigns: turn sheets that do their own arit
 - **The market** moves each turn on imbalance, not volume: price pressure = (bought − sold) ÷ (bought + sold + depth), scaled by a sensitivity, capped per turn, kept between a GM-set floor and ceiling. The GM previews every new price and can override or freeze any item.
 - **Everything comes from the scenario**: items and prices, indices and their costs, asset types, unit types with points and combat stats, and the rule numbers (tax rate, city multiplier, disruptions, food, influence bandwidth, steps per level, HQ capacity, training slots…). It starts from the October 1973 market sheet; change anything.
 - **Diplomacy**: nations propose agreements to each other: goods and money in either direction, once or every turn, secret or public, with deferred IOUs (“paid when the war ends”) settled later with one click. Accepted agreements appear on both turn sheets automatically; if the giver can’t deliver, the receiver only gets what arrived. Proposals to NPC nations go to the GM, and public treaties show in the World tab.
+- **The GM's to-do list**: when the turn closes, every operation, intrigue effort, influence push, recon request, HQ movement order, agent order, multi-turn project, NPC trade, hard-to-get purchase, press release and note to the GM becomes a task. Each one comes with the numbers already looked up (counter-intrigue vs. points committed, who holds the target and what's stationed there), and two nations hitting the same place are grouped together. The GM ticks tasks off, writes what happened, rolls combat dice for any HQ from its units' stats, and sends the notes into each nation's report with one click.
 - **The GM can view the game as any nation**, read-only, to see exactly what its players see.
 - **PDF copies**: save any turn, every turn, or the current sheet as a clean printable document.
 - Also: NPC nations, territories with disruptions and influence, a GM desk thread per nation, a newspaper per turn, opening reports, images in reports and narratives, flags, an archive of every past sheet and report, deadlines, and a full backup download.
@@ -51,8 +52,8 @@ It runs on Cloudflare Workers with one Durable Object per game. Fonts (Barlow Se
 
 ## What's next
 
-- **The council**: sessions of numbered proposals, votes with comments, and public tallies.
-- **GM workbench**: an automatic task list from each sheet's operations, intrigue vs. counter-intrigue checks, a combat dice roller using unit stats, and a disaster builder.
+- **The council**: sessions of numbered proposals, votes with comments, and public tallies. Off by default; the GM switches it on for games that use it, so players never see it otherwise.
+- **Discord notifications**: a post in your channel when a turn opens, when the deadline nears, and when turns are released.
 - **The map**: upload the map image, trace territory borders, flags and color tints that follow control, public and hidden layers, HQ counters and movement orders, fog of war.
 - **Nation builder**: point-buy starting forces, indices and assets for the GM to approve.
-- **Polish**: Discord notifications, the chronicle, PDF export of a sheet.
+- **Polish**: a disaster builder for the GM, the chronicle.

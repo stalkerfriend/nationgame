@@ -71,6 +71,7 @@ export function defaultScenario() {
       hqBase: 5, hqPerLevel: 5,                            // HQ commands 5 units per level
       trainBase: 2, trainPerLevel: 1, trainPerIndex: 0,    // base slots: 2, +1 per base level above 1
       newUnitSteps: 0,                                     // 0 = steps equal to the branch index
+      hitOn: 4,                                            // combat dice hit on this or higher
       maxAgents: 3,
       factory: { domesticPerIndex: 50, idlePerIndexLevel: 50, goodsItem: 'trade_goods' },
       market: { sensitivity: 0.3, maxStep: 0.35, reversion: 0.1, roundTo: 5, sellRatio: 1 },
@@ -604,6 +605,113 @@ export function dueTransfers(agrs, fid, turn, names = {}) {
 export function agreementState(a, turn) {
   if (a.status === 'active' && agreementLastTurn(a) < turn && !(a.terms || []).some(t => t.later && !a.settled?.[t.id])) return 'completed';
   return a.status;
+}
+
+// ---------- the GM's task list ----------
+// When a turn closes, every sheet is broken into the things the GM has to resolve. Helpers are worked out from the sheets;
+// the GM still decides everything.
+export const TASK_KINDS = {
+  op: 'Military operation', intr: 'Intrigue', inf: 'Influence', recon: 'Recon', move: 'HQ orders', agent: 'Agent orders',
+  project: 'Special project', price: 'Price an NPC trade', supplier: 'Confirm a supplier', press: 'Press release',
+  notes: 'Notes to the GM', flags: 'Ledger flags', mine: 'Your task',
+};
+const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// What a free-text target refers to: a territory, a nation, or both ("Remelso").
+export function matchTarget(target, factions = [], territories = []) {
+  const t = norm(target);
+  if (t.length < 2) return {};
+  const terr = territories.find(x => norm(x.name) === t) || territories.find(x => norm(x.name).length > 2 && new RegExp(`\\b${norm(x.name)}\\b`).test(t));
+  const word = (hay, needle) => needle.length > 2 && new RegExp(`\\b${needle}\\b`).test(hay);
+  const fac = factions.find(f => norm(f.name) === t) || factions.find(f => word(norm(f.name), t) || word(t, norm(f.name)));
+  return { terr, fac };
+}
+export function buildTasks({ scen, factions, territories, sheets, npcStates = {} }) {
+  const T = [], R = scen.rules, nameOf = id => factions.find(f => f.id === id)?.name || (id === '?' ? 'unknown hands' : 'nobody');
+  const ciOf = fid => {
+    const r = sheets[fid]?.r;
+    if (r) return r.intrigue.counter + r.intrigue.counterOps;
+    const st = npcStates[fid];
+    return st ? Math.ceil(num(st.indices?.intrigue) * num(R.counterRatio ?? 0.5)) : null;
+  };
+  const hqsAt = place => {
+    const out = [];
+    for (const f of factions) for (const h of (sheets[f.id]?.r?.end || npcStates[f.id])?.hqs || []) if (h.loc && norm(h.loc) === norm(place)) out.push(`${f.name}: ${h.name}`);
+    return out;
+  };
+  const terrLine = tr => `${tr.name}: ${tr.kind === 'sea' ? 'sea zone' : `population ${num(tr.pop)}`}, held by ${nameOf(tr.owner)}${tr.status && tr.status !== 'controlled' ? ` (${tr.status})` : ''}${tr.influence ? `, influenced by ${nameOf(tr.influence)}` : ''}${(tr.disr || []).length ? `. Disruptions: ${tr.disr.join('; ')}` : ''}.`;
+  const add = (fid, kind, ref, o = {}) => T.push({ id: `${fid}:${kind}:${ref}`, fid, kind, ref, title: o.title || TASK_KINDS[kind], target: o.target || '', text: String(o.text || '').slice(0, 20000), helper: o.helper || [], done: false, note: '', inReport: false });
+  for (const f of factions) {
+    const sh = sheets[f.id]; if (!sh) continue;
+    const d = { ...emptyDraft(), ...(sh.draft || {}) }, r = sh.r, st = sh.start || {};
+    const flags = r.warnings.map(w => w.msg);
+    if (sh.status !== 'submitted') flags.unshift('Not submitted: processed from their last saved draft.');
+    if (flags.length) add(f.id, 'flags', 'ledger', { title: `${flags.length} thing${flags.length === 1 ? '' : 's'} the ledger flagged`, text: flags.map(x => `- ${x}`).join('\n') });
+    for (const o of d.ops || []) {
+      if (!o.name && !o.text && !o.target) continue;
+      const m = matchTarget(o.target, factions, territories), helper = [];
+      if (m.terr) { helper.push(terrLine(m.terr)); const at = hqsAt(m.terr.name); if (at.length) helper.push(`HQs there: ${at.join('; ')}.`); }
+      if (num(o.inf) || num(o.intr)) helper.push(`Backed by ${[num(o.inf) && `${num(o.inf)} Influence`, num(o.intr) && `${num(o.intr)} Intrigue`].filter(Boolean).join(' and ')}.`);
+      add(f.id, 'op', o.id, { title: o.name || 'Unnamed operation', target: o.target, text: [o.forces && `**Forces:** ${o.forces}`, o.text].filter(Boolean).join('\n\n'), helper });
+    }
+    for (const o of d.intr || []) {
+      if (!o.name && !o.text && !o.target) continue;
+      const m = matchTarget(o.target, factions, territories), helper = [], p = num(o.points);
+      const tf = m.fac || (m.terr && factions.find(x => x.id === m.terr.owner));
+      if (o.counter) helper.push(`Counter-intelligence: adds ${p} to ${f.name}’s defenses this turn.`);
+      else if (tf && tf.id !== f.id) {
+        const ci = ciOf(tf.id);
+        if (ci != null) helper.push(`${tf.name}’s Counter-Intrigue is ${ci}. With ${p} Intrigue this ${p > ci ? 'succeeds' : ci >= 2 * p ? 'is blocked and the perpetrator exposed' : 'is blocked'}, before agents and other modifiers.`);
+      }
+      if (o.agent) { const a = (st.agents || []).find(x => x.id === o.agent); if (a) helper.push(`Agent: ${a.name}.`); }
+      add(f.id, 'intr', o.id, { title: o.name || 'Unnamed operation', target: o.target, text: o.text, helper });
+    }
+    for (const o of d.inf || []) {
+      if (!o.name && !o.text && !o.target) continue;
+      const m = matchTarget(o.target, factions, territories), helper = [], p = num(o.points);
+      if (m.terr && m.terr.kind !== 'sea') helper.push(`${terrLine(m.terr)} Influencing it takes ${num(m.terr.pop)} Influence; this puts in ${p}.`);
+      if (o.agent) { const a = (st.agents || []).find(x => x.id === o.agent); if (a) helper.push(`Agent: ${a.name}.`); }
+      add(f.id, 'inf', o.id, { title: o.name || 'Unnamed effort', target: o.target, text: o.text, helper });
+    }
+    if (String(d.recon || '').trim()) add(f.id, 'recon', 'recon', { text: d.recon });
+    for (const h of st.hqs || []) { const o = d.mil?.hq?.[h.id]; if (String(o?.orders || '').trim()) add(f.id, 'move', h.id, { title: h.name, target: h.loc || '', text: o.orders }); }
+    for (const a of st.agents || []) { const o = d.agents?.[a.id]; if (String(o || '').trim()) add(f.id, 'agent', a.id, { title: a.name, text: o, helper: a.text ? [String(a.text).slice(0, 300)] : [] }); }
+    if (String(d.projects || '').trim()) add(f.id, 'project', 'projects', { title: 'Special projects', text: d.projects });
+    for (const b of d.build || []) if (b.kind === 'custom') {
+      const row = r.build.find(x => x.id === b.id);
+      add(f.id, 'project', b.id, { title: b.label || 'Special project', helper: [`On the sheet for ${money(row?.cost || 0, scen.currency)}${row && Object.keys(row.mats).length ? ` and ${matsText(scen, row.mats)}` : ''}.`] });
+    }
+    for (const t of d.trade || []) {
+      const it = itemOf(scen, t.item);
+      if (t.with === 'npc' && (t.price === '' || t.price == null) && ['sell', 'buy'].includes(t.dir) && t.item)
+        add(f.id, 'price', t.id, { title: `${t.dir === 'sell' ? 'Sell' : 'Buy'} ${num(t.qty)} ${it.name}`, target: t.who, text: t.note || '', helper: [`At market price that’s ${money(num(it.price) * num(t.qty), scen.currency)}. Set the price in their holdings.`] });
+      if (t.with === 'market' && t.dir === 'buy' && ['tricky', 'hard'].includes(it.avail))
+        add(f.id, 'supplier', t.id, { title: `${num(t.qty)} ${it.name}`, helper: [`${it.avail === 'hard' ? 'Hard' : 'Tricky'} to get. If no supplier is found, refund ${money(num(it.price) * num(t.qty), scen.currency)} and remove the items in their holdings.`] });
+    }
+    for (const p of d.press || []) if (p.title || p.text) add(f.id, 'press', p.id, { title: p.title || 'Press release', text: p.text });
+    if (String(d.summary || '').trim()) add(f.id, 'notes', 'summary', { text: d.summary });
+  }
+  for (const t of T) {
+    const m = matchTarget(t.target, factions, territories);
+    t.group = m.terr ? 'terr:' + m.terr.id : m.fac ? 'fac:' + m.fac.id : t.target ? 'txt:' + norm(t.target) : '';
+    t.groupName = m.terr?.name || m.fac?.name || t.target || '';
+  }
+  return T;
+}
+// Keep the GM's notes and ticks when a turn is processed again.
+export function mergeTasks(fresh, old = []) {
+  const byId = Object.fromEntries(old.map(t => [t.id, t]));
+  return fresh.map(t => byId[t.id] ? { ...t, done: byId[t.id].done, note: byId[t.id].note, inReport: byId[t.id].inReport } : t)
+    .concat(old.filter(t => t.kind === 'mine'));
+}
+// A combat roll: each unit rolls its level's die; hits on hitOn or higher; armored units may reroll misses.
+export function rollUnits(units, { hitOn = 4, armorReroll = false, rand = n => 1 + Math.floor(Math.random() * n) } = {}) {
+  const sides = lv => [0, 6, 8, 10, 12, 20, 20][Math.min(6, Math.max(0, lv))];
+  return units.map(u => {
+    const n = sides(u.lv); if (!n) return { ...u, die: '', rolls: [], hit: false };
+    const rolls = [rand(n)];
+    if (rolls[0] < hitOn && armorReroll && /armou?red/i.test(u.tags || '')) rolls.push(rand(n));
+    return { ...u, die: 'd' + n, rolls, hit: rolls[rolls.length - 1] >= hitOn };
+  });
 }
 
 // ---------- the market ----------

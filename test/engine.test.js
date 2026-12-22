@@ -222,3 +222,47 @@ test('agreements: due turns, both sides of the ledger, IOUs, shortfalls', () => 
   const taker = G.computeSheet(scen, G.emptyState(scen), G.emptyDraft(), { transfers: G.dueTransfers([a], 'lashan', 2, names) });
   assert.equal(taker.end.items.oil, 4);
 });
+
+test('task list: sheets become GM tasks with helpers and collision groups', () => {
+  const scen = G.defaultScenario();
+  const factions = [{ id: 'rem', name: 'Confederated States of Remelso' }, { id: 'mei', name: 'Celestial Court of Mei' }, { id: 'dar', name: 'Darvi', npc: true }];
+  const territories = [{ id: 'vir', name: 'Vir', kind: 'land', pop: 3, owner: 'dar', status: 'controlled', disr: ['Riots'] }, { id: 'shui', name: 'Shui', kind: 'land', pop: 2, owner: 'mei' }];
+  const remStart = { ...G.emptyState(scen), indices: { intrigue: 8 }, hqs: [{ id: 'h1', name: '1st HQ', loc: 'Remelso' }], agents: [{ id: 'g1', name: 'Mr. Blue', text: 'Friends in High Places' }] };
+  const meiStart = { ...G.emptyState(scen), indices: { intrigue: 6 } };
+  const rd = G.emptyDraft();
+  rd.ops = [{ id: 'o1', name: 'Operation Storm', target: 'Vir', forces: '1st HQ', text: 'Seize the passes.' }];
+  rd.intr = [{ id: 'x1', name: 'Broken Arrow', target: 'Mei', points: 6, agent: 'g1', text: 'Steal the plans.' }];
+  rd.inf = [{ id: 'n1', name: 'Win over Vir', target: 'Vir', points: 2 }];
+  rd.mil.hq = { h1: { orders: 'Move to Vir' } };
+  rd.agents = { g1: 'Watch the docks.' };
+  rd.trade = [{ id: 't1', with: 'npc', who: 'PRPC', dir: 'sell', item: 'oil', qty: 4, price: '' }, { id: 't2', with: 'market', dir: 'buy', item: 'mbts', qty: 2, price: '' }];
+  rd.summary = 'Proposing a new agent.';
+  const md = G.emptyDraft();
+  md.ops = [{ id: 'o9', name: 'Northern Shield', target: 'vir', text: 'Hold the line.' }];
+  const sheets = {
+    rem: { draft: rd, start: remStart, status: 'submitted', r: G.computeSheet(scen, remStart, rd, { territories, fid: 'rem' }) },
+    mei: { draft: md, start: meiStart, status: 'draft', r: G.computeSheet(scen, meiStart, md, { territories, fid: 'mei' }) },
+  };
+  const npcStates = { dar: { ...G.emptyState(scen), hqs: [{ id: 'd1', name: 'Darvi 2nd Army', loc: 'Vir' }], indices: { intrigue: 4 } } };
+  const T = G.buildTasks({ scen, factions, territories, sheets, npcStates });
+  const kinds = T.map(t => t.kind).sort();
+  for (const k of ['op', 'intr', 'inf', 'move', 'agent', 'price', 'supplier', 'notes', 'flags']) assert.ok(kinds.includes(k), k);
+  const storm = T.find(t => t.title === 'Operation Storm');
+  assert.match(storm.helper.join(' '), /Vir: population 3, held by Darvi\. Disruptions: Riots/);
+  assert.match(storm.helper.join(' '), /HQs there: Darvi: Darvi 2nd Army/);
+  const arrow = T.find(t => t.title === 'Broken Arrow');
+  assert.match(arrow.helper.join(' '), /Counter-Intrigue is 3\. With 6 Intrigue this succeeds/);   // Mei's 6 Intrigue → CI 3
+  assert.match(T.find(t => t.kind === 'inf').helper.join(' '), /takes 3 Influence; this puts in 2/);
+  assert.ok(T.find(t => t.fid === 'mei' && t.kind === 'flags').text.includes('Not submitted'));
+  // two nations' operations on Vir share a group
+  assert.equal(T.filter(t => t.group === 'terr:vir' && t.kind === 'op').length, 2);
+  // a re-process keeps the GM's notes
+  const old = T.map(t => t.id === storm.id ? { ...t, note: 'Repulsed at the pass.', done: true } : t).concat([{ id: 'm1', kind: 'mine', title: 'Darvi counterattacks' }]);
+  const again = G.mergeTasks(G.buildTasks({ scen, factions, territories, sheets, npcStates }), old);
+  assert.equal(again.find(t => t.id === storm.id).note, 'Repulsed at the pass.');
+  assert.ok(again.some(t => t.id === 'm1'));
+  // dice: level dice, hits on 4+, armored rerolls
+  const seq = [2, 5, 3, 4]; let i = 0; const rand = () => seq[i++];
+  const rolls = G.rollUnits([{ name: 'Inf', lv: 1 }, { name: 'MBT', lv: 3, tags: 'Armored' }, { name: 'Arty', lv: 2 }], { hitOn: 4, armorReroll: true, rand });
+  assert.deepEqual(rolls.map(r => [r.die, r.rolls.join('/'), r.hit]), [['d6', '2', false], ['d10', '5', true], ['d8', '3', false]]);
+});
